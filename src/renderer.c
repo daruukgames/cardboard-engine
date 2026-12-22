@@ -2929,7 +2929,13 @@ static void render_shadow_map(ce_renderer *renderer, ce_scene *scene)
         return;
 
     renderer->light_view_projection = fit.light_view_projection;
-    renderer->shadow_texel = fit.texel;
+    /* Shaders use u_shadow_texel as a UV-space offset for PCF/PCSS taps, so
+     * pass one shadow-map texel in UV space, not the fit's world-space texel
+     * size. The world-space value grew with the scene and smeared the filter
+     * until shadows faded out. */
+    renderer->shadow_texel =
+        ce_v2_make(1.0f / (float)renderer->shadow_map_size,
+                   1.0f / (float)renderer->shadow_map_size);
     /* The shader bias is in normalized light-clip depth. The fit converts the
      * world texel footprint through its actual orthographic depth range. */
     renderer->shadow_bias = fit.bias;

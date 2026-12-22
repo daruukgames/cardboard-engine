@@ -751,6 +751,98 @@ static void test_pixel_shadows(const test_rig *rig, ce_renderer *renderer)
     ce_scene_destroy(scene);
 }
 
+static void test_wide_scene_shadows(const test_rig *rig, ce_renderer *renderer)
+{
+    /* A distant caster stretches the light-space fit across hundreds of world
+     * units. The shadow filter must still step by one texel in UV space; if it
+     * uses the fit's world-space texel size the filter taps land far outside
+     * the near caster's footprint and the local shadow fades away. */
+    ce_scene *scene = ce_scene_create();
+    CHECK(scene != NULL);
+    if (scene == NULL)
+        return;
+    spawn_ground(scene, rig);
+    spawn_box(scene, rig, ce_v3_make(0, 1, 0), ce_v3_make(2, 2, 2), &rig->opaque,
+              true, NULL, "wide-scene-near");
+    spawn_box(scene, rig, ce_v3_make(180, 2, 0), ce_v3_make(2, 2, 2), &rig->opaque,
+              true, NULL, "wide-scene-far");
+
+    ce_camera camera = ce_camera_create(ce_v3_make(0, 9, 12), ce_v3_make(0, 1, 0),
+                                        (float)PIXEL_WIDTH / (float)PIXEL_HEIGHT);
+    camera.fov_y_degrees = 52.0f;
+    ce_renderer_set_sun(renderer, ce_v3_make(-0.4f, 0.9f, 0.3f),
+                        ce_color_rgb(1.0f, 0.94f, 0.84f), 1.25f);
+    ce_renderer_set_ambient(renderer, ce_color_rgb(0.42f, 0.48f, 0.58f),
+                            ce_color_rgb(0.28f, 0.22f, 0.17f));
+    ce_renderer_set_fog(renderer, ce_color_rgb(0.8f, 0.75f, 0.65f), 0.0f);
+    ce_renderer_set_backdrop(renderer, ce_color_rgb(0.2f, 0.28f, 0.36f),
+                             ce_color_rgb(0.7f, 0.65f, 0.55f));
+    ce_renderer_set_shadow_softness(renderer, 0.0f);
+
+    ce_shadow_fit fit;
+    CHECK(ce__shadow_fit(scene, ce_v3_make(-0.4f, 0.9f, 0.3f), 2048, &fit));
+    CHECK(fit.has_casters);
+    CHECK(fit.caster_count == 2);
+    CHECK(fit.right - fit.left > 100.0f && fit.top - fit.bottom > 100.0f);
+
+    ce_framebuffer *target = ce_framebuffer_create(PIXEL_WIDTH, PIXEL_HEIGHT, true);
+    CHECK(target != NULL);
+    if (target == NULL) {
+        ce_scene_destroy(scene);
+        return;
+    }
+
+    unsigned char *pixels_off = NULL;
+    unsigned char *pixels_hard = NULL;
+    unsigned char *pixels_soft = NULL;
+    ce_render_stats stats_off, stats_hard, stats_soft;
+    CHECK(render_capture(renderer, scene, &camera, target, PIXEL_WIDTH, PIXEL_HEIGHT,
+                         false, false, &pixels_off, &stats_off));
+    CHECK(stats_off.shadow_casters == 0);
+    CHECK(stats_off.shadow_draws == 0);
+
+    CHECK(render_capture(renderer, scene, &camera, target, PIXEL_WIDTH, PIXEL_HEIGHT,
+                         true, false, &pixels_hard, &stats_hard));
+    CHECK(stats_hard.shadow_casters == 2);
+    CHECK(stats_hard.shadow_draws == 2);
+
+    ce_renderer_set_shadow_softness(renderer, 0.5f);
+    CHECK(render_capture(renderer, scene, &camera, target, PIXEL_WIDTH, PIXEL_HEIGHT,
+                         true, false, &pixels_soft, &stats_soft));
+    CHECK(stats_soft.shadow_casters == 2);
+    CHECK(stats_soft.shadow_draws == 2);
+    ce_renderer_set_shadow_softness(renderer, 0.0f);
+
+    const ce_v3 contact_point = ce_v3_make(1.2f, 0.0f, -0.4f);
+    int contact_x = 0, contact_y = 0;
+    bool contact_visible = project_point(&camera, PIXEL_WIDTH, PIXEL_HEIGHT,
+                                         contact_point, &contact_x, &contact_y);
+    CHECK(contact_visible);
+    if (pixels_off != NULL && pixels_hard != NULL && pixels_soft != NULL &&
+        contact_visible) {
+        float contact_off =
+            sample_luma(pixels_off, PIXEL_WIDTH, PIXEL_HEIGHT, contact_x, contact_y);
+        float contact_hard =
+            sample_luma(pixels_hard, PIXEL_WIDTH, PIXEL_HEIGHT, contact_x, contact_y);
+        float contact_soft =
+            sample_luma(pixels_soft, PIXEL_WIDTH, PIXEL_HEIGHT, contact_x, contact_y);
+        if (contact_hard > contact_off * 0.80f)
+            fprintf(stderr, "wide shadow: hard contact missing %.3f -> %.3f\n",
+                    contact_off, contact_hard);
+        if (contact_soft > contact_off * 0.80f)
+            fprintf(stderr, "wide shadow: soft contact missing %.3f -> %.3f\n",
+                    contact_off, contact_soft);
+        CHECK(contact_hard <= contact_off * 0.80f);
+        CHECK(contact_soft <= contact_off * 0.80f);
+    }
+
+    free(pixels_off);
+    free(pixels_hard);
+    free(pixels_soft);
+    ce_framebuffer_destroy(target);
+    ce_scene_destroy(scene);
+}
+
 static int count_darkened_pixels(const unsigned char *lit, const unsigned char *shadowed,
                                  int width, int height, float threshold)
 {
@@ -5086,6 +5178,7 @@ int main(void)
     test_voxel_gpu_meshing();
     test_shadow_fit(&rig);
     test_pixel_shadows(&rig, renderer);
+    test_wide_scene_shadows(&rig, renderer);
     test_alpha_shadows(&rig, renderer);
     test_model_loading(renderer);
     test_glb_and_dae_loading();
