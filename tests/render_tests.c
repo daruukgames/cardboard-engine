@@ -720,6 +720,58 @@ static void test_pixel_shadows(const test_rig *rig, ce_renderer *renderer)
     ce_scene_destroy(scene);
 }
 
+/* Casters spread over a wide area enlarge the shadow fit. The PCF footprint is
+ * in shadow-map texels, so a shadow must stay solid however wide the fit is. */
+static void test_wide_scene_shadows(const test_rig *rig, ce_renderer *renderer)
+{
+    ce_scene *scene = ce_scene_create();
+    ce_framebuffer *target = ce_framebuffer_create(PIXEL_WIDTH, PIXEL_HEIGHT, true);
+    CHECK(scene != NULL && target != NULL);
+    if (scene == NULL || target == NULL) {
+        ce_framebuffer_destroy(target);
+        ce_scene_destroy(scene);
+        return;
+    }
+    spawn_ground(scene, rig);
+    test_records records;
+    records_clear(&records);
+    spawn_box(scene, rig, ce_v3_make(0, 1, 0), ce_v3_make(2, 2, 2), &rig->opaque,
+              true, &records, "wide-center");
+    spawn_box(scene, rig, ce_v3_make(-60, 0.5f, 0), ce_v3_make(1, 1, 1), &rig->opaque,
+              true, &records, "wide-left");
+    spawn_box(scene, rig, ce_v3_make(60, 0.5f, 0), ce_v3_make(1, 1, 1), &rig->opaque,
+              true, &records, "wide-right");
+
+    ce_camera camera = ce_camera_create(ce_v3_make(0, 9, 12), ce_v3_make(0, 1, 0),
+                                        (float)PIXEL_WIDTH / (float)PIXEL_HEIGHT);
+    camera.fov_y_degrees = 52.0f;
+    ce_renderer_set_sun(renderer, ce_v3_make(-0.4f, 0.9f, 0.3f),
+                        ce_color_rgb(1.0f, 0.94f, 0.84f), 1.25f);
+
+    unsigned char *pixels_off = NULL;
+    unsigned char *pixels_on = NULL;
+    CHECK(render_capture(renderer, scene, &camera, target, PIXEL_WIDTH, PIXEL_HEIGHT,
+                         false, false, &pixels_off, NULL));
+    CHECK(render_capture(renderer, scene, &camera, target, PIXEL_WIDTH, PIXEL_HEIGHT,
+                         true, false, &pixels_on, NULL));
+    int x = 0, y = 0;
+    bool visible = project_point(&camera, PIXEL_WIDTH, PIXEL_HEIGHT,
+                                 ce_v3_make(1.2f, 0.0f, -0.4f), &x, &y);
+    CHECK(visible);
+    if (pixels_off != NULL && pixels_on != NULL && visible) {
+        float off = sample_luma(pixels_off, PIXEL_WIDTH, PIXEL_HEIGHT, x, y);
+        float on = sample_luma(pixels_on, PIXEL_WIDTH, PIXEL_HEIGHT, x, y);
+        if (on > off * 0.80f)
+            fprintf(stderr, "wide scene: shadow missing %.3f -> %.3f\n", off, on);
+        CHECK(on <= off * 0.80f);
+    }
+
+    free(pixels_off);
+    free(pixels_on);
+    ce_framebuffer_destroy(target);
+    ce_scene_destroy(scene);
+}
+
 static int count_darkened_pixels(const unsigned char *lit, const unsigned char *shadowed,
                                  int width, int height, float threshold)
 {
@@ -4503,6 +4555,7 @@ int main(void)
 
     test_shadow_fit(&rig);
     test_pixel_shadows(&rig, renderer);
+    test_wide_scene_shadows(&rig, renderer);
     test_alpha_shadows(&rig, renderer);
     test_model_loading(renderer);
     test_glb_and_dae_loading();
