@@ -328,6 +328,8 @@ checked-in code generators.
 ./cebs run capture  # renders build/cardboard_capture.tga without opening a window
 ./cebs run arcade   # plays Cardboard Arcade, the 1.0 UI/audio/save showcase
 ./cebs run arcade-capture  # renders build/arcade_capture.png without opening a window
+./cebs run tanks    # plays Cardboard Tanks, a small ricochet tank game
+./cebs run tanks-capture  # renders build/tanks_capture.png without opening a window
 ./cebs run editor   # opens Cardboard Workshop, the standalone ImGui scene editor
 ./cebs run editor-capture  # renders build/editor_capture.png without opening a window
 ./cebs --force build shader-prefabs  # regenerate GLSL prefabs from shaders/prefabs/*.hlsl
@@ -980,6 +982,12 @@ the whole stage plus particles, physics and the lamp animation player, with
 score, best score and mode stored in entity tags. `./cebs run arcade-capture`
 renders a deterministic PNG frame in a hidden window instead.
 
+`./cebs run tanks` (source: [`examples/tanks`](examples/tanks/main.c)) is a small
+complete game: four missions of ricocheting shells, mines, breakable crates and
+six kinds of enemy tank. Drive with WASD, aim with the mouse, fire with left
+click and lay mines with Space. `--autoplay` lets the AI play for you. The rules
+in `sim.c` never touch rendering or audio, so runs are deterministic per seed.
+
 ## Cardboard Workshop editor
 
 `./cebs run editor` (source: [`examples/editor/main.cpp`](examples/editor/main.cpp))
@@ -1190,6 +1198,7 @@ directly. It requires the public PS5 payload SDK and a built ps5-opengl SDK; see
 | `examples/sdf_terrain_demo` | Procedural SDF terrain showcase with presets and capture |
 | `examples/raytrace_demo` | Ray-tracing demo with ray-traced global illumination |
 | `examples/arcade_demo` | Cardboard Arcade: UI, audio, particles, runtime scene save/load showcase |
+| `examples/tanks` | Cardboard Tanks: a small complete game with navgrid AI, instanced effects and synthesised audio |
 | `examples/editor` | Cardboard Workshop: standalone Dear ImGui scene editor |
 | `third_party/imgui` | Vendored Dear ImGui 1.91.9b and GLFW/OpenGL3 backends (MIT) |
 | `docs/release-1.0.0-alpha1.md` | 1.0.0 Internal Alpha 1 release notes |

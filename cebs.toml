@@ -129,6 +129,20 @@ sources = ["examples/arcade_demo/main.c"]
 deps = ["cardboard"]
 libs = ["{ce_link_libs}"]
 
+[target.tanks]
+kind = "exe"
+group = "Demos"
+description = "Cardboard Tanks, a small top-down ricochet tank game."
+output = "cardboard_tanks"
+sources = [
+  "examples/tanks/main.c",
+  "examples/tanks/sim.c",
+  "examples/tanks/view.c",
+  "examples/tanks/sound.c",
+]
+deps = ["cardboard"]
+libs = ["{ce_link_libs}"]
+
 [target.editor]
 kind = "exe"
 group = "Tools"
@@ -229,6 +243,12 @@ description = "Build and play Cardboard Arcade. `cebs run arcade` is an alias."
 deps = ["arcade"]
 commands = ["{build}/cardboard_arcade"]
 
+[action.run-tanks]
+group = "Actions"
+description = "Build and play Cardboard Tanks. `cebs run tanks` is an alias."
+deps = ["tanks"]
+commands = ["{build}/cardboard_tanks"]
+
 [action.run-editor]
 group = "Actions"
 description = "Build and open Cardboard Workshop. `cebs run editor` is an alias."
@@ -252,6 +272,12 @@ group = "Actions"
 description = "Render the arcade showcase frame to build/arcade_capture.png."
 deps = ["arcade"]
 commands = ["{build}/cardboard_arcade --capture {build}/arcade_capture.png --size 1600x900 --frames 3"]
+
+[action.tanks-capture]
+group = "Actions"
+description = "Render an autopilot tanks frame to build/tanks_capture.png."
+deps = ["tanks"]
+commands = ["{build}/cardboard_tanks --capture {build}/tanks_capture.png --size 1600x900 --frames 2592 --seed 334"]
 
 [action.editor-capture]
 group = "Actions"
