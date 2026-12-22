@@ -2717,6 +2717,22 @@ static void test_scene_json(void)
     inline_material.alpha_cutoff = 0.2f;
     inline_material.state.depth_test = true;
     inline_material.state.depth_write = true;
+    inline_material.hair_enabled = true;
+    inline_material.hair.tint = ce_color_make(0.8f, 0.3f, 0.6f, 0.9f);
+    inline_material.hair.wind = ce_v3_make(0.5f, 0.1f, -0.25f);
+    inline_material.hair.density = 275.0f;
+    inline_material.hair.length = 0.42f;
+    inline_material.hair.thickness = 0.015f;
+    inline_material.hair.taper = 0.6f;
+    inline_material.hair.clump = 0.7f;
+    inline_material.hair.clump_scale = 9.0f;
+    inline_material.hair.frizz = 0.55f;
+    inline_material.hair.flow = 0.35f;
+    inline_material.hair.gravity = 0.9f;
+    inline_material.hair.wind_strength = 0.6f;
+    inline_material.hair.roughness = 0.25f;
+    inline_material.hair.segments = 8;
+    inline_material.hair.seed = 4242u;
 
     ce_particles *particles = ce_particles_create(16);
     CHECK(particles != NULL);
@@ -2773,6 +2789,8 @@ static void test_scene_json(void)
         CHECK(text_contains(json, "\"material\": \"gloss\""));
         CHECK(text_contains(json, "\"mesh\": \"sphere\""));
         CHECK(text_contains(json, "\"material_inline\": {"));
+        CHECK(text_contains(json, "\"hair_enabled\": true"));
+        CHECK(text_contains(json, "\"hair\""));
         CHECK(text_contains(json, "\"albedo\": \"albedo_tex\""));
         CHECK(text_contains(json, "\"normal_map\": \"normal_tex\""));
         CHECK(text_contains(json, "\"bob_phase\": 1.125"));
@@ -2881,6 +2899,27 @@ static void test_scene_json(void)
         CHECK(nearly(cs->material.normal_strength, 0.75f, 1e-6f));
         CHECK(nearly(cs->material.alpha_cutoff, 0.2f, 1e-6f));
         CHECK(!cs->material.water_enabled);
+        CHECK(cs->material.hair_enabled);
+        CHECK(nearly(cs->material.hair.tint.r, 0.8f, 1e-6f));
+        CHECK(nearly(cs->material.hair.tint.g, 0.3f, 1e-6f));
+        CHECK(nearly(cs->material.hair.tint.b, 0.6f, 1e-6f));
+        CHECK(nearly(cs->material.hair.tint.a, 0.9f, 1e-6f));
+        CHECK(nearly(cs->material.hair.wind.x, 0.5f, 1e-6f));
+        CHECK(nearly(cs->material.hair.wind.y, 0.1f, 1e-6f));
+        CHECK(nearly(cs->material.hair.wind.z, -0.25f, 1e-6f));
+        CHECK(nearly(cs->material.hair.density, 275.0f, 1e-5f));
+        CHECK(nearly(cs->material.hair.length, 0.42f, 1e-6f));
+        CHECK(nearly(cs->material.hair.thickness, 0.015f, 1e-6f));
+        CHECK(nearly(cs->material.hair.taper, 0.6f, 1e-6f));
+        CHECK(nearly(cs->material.hair.clump, 0.7f, 1e-6f));
+        CHECK(nearly(cs->material.hair.clump_scale, 9.0f, 1e-6f));
+        CHECK(nearly(cs->material.hair.frizz, 0.55f, 1e-6f));
+        CHECK(nearly(cs->material.hair.flow, 0.35f, 1e-6f));
+        CHECK(nearly(cs->material.hair.gravity, 0.9f, 1e-6f));
+        CHECK(nearly(cs->material.hair.wind_strength, 0.6f, 1e-6f));
+        CHECK(nearly(cs->material.hair.roughness, 0.25f, 1e-6f));
+        CHECK(cs->material.hair.segments == 8);
+        CHECK(cs->material.hair.seed == 4242u);
         CHECK(nearly(cs->light_color.x, 1.0f, 1e-6f));
         CHECK(nearly(cs->light_color.y, 0.8f, 1e-6f));
         CHECK(nearly(cs->light_intensity, 2.5f, 1e-6f));
@@ -3173,7 +3212,8 @@ static bool physics_snapshots_equal(const ce__physics_snapshot *a,
             !nearly(ba->friction, bb->friction, 1e-6f) ||
             !nearly(ba->damping, bb->damping, 1e-6f) ||
             ba->use_gravity != bb->use_gravity ||
-            ba->grounded != bb->grounded)
+            ba->grounded != bb->grounded ||
+            ba->layer != bb->layer || ba->mask != bb->mask)
             return false;
     }
     return true;
@@ -3266,6 +3306,8 @@ static void test_scene_json_runtime(void)
     b2.position = ce_v3_make(-3.0f, -2.6f, 4.0f);
     b2.half_extents = ce_v3_make(1.0f, 0.5f, 0.25f);
     b2.mass = 0.0f;
+    b2.layer = 2u;
+    b2.mask = 0x80000001u;
     int h2 = ce_physics_add_body(source_world, &b2);
     ce_physics_body_desc b3 = ce_physics_body_desc_default();
     b3.position = ce_v3_make(9.0f, 9.0f, 9.0f);
@@ -5713,6 +5755,243 @@ static void test_shader_languages(void)
           CE_SHADER_LANGUAGE_HLSL);
     CHECK(ce_shader_prefab_source_language(CE_SHADER_PREFAB_NONE) ==
           CE_SHADER_LANGUAGE_AUTO);
+}
+
+static bool shader_test_write(const char *path, const char *text)
+{
+    return write_test_file(path, (const unsigned char *)text, strlen(text));
+}
+
+static int shader_test_count(const char *text, const char *needle)
+{
+    int count = 0;
+    size_t length = strlen(needle);
+    if (length == 0)
+        return 0;
+    const char *p = text;
+    while ((p = strstr(p, needle)) != NULL) {
+        ++count;
+        p += length;
+    }
+    return count;
+}
+
+static void test_shader_loader(void)
+{
+    const char *inc_dir = "/tmp/opencode/ce_shader_loader/inc";
+    const char *inc2_dir = "/tmp/opencode/ce_shader_loader/inc2";
+    char path[512];
+    CHECK(system("rm -rf /tmp/opencode/ce_shader_loader && "
+                 "mkdir -p /tmp/opencode/ce_shader_loader/main "
+                 "/tmp/opencode/ce_shader_loader/inc "
+                 "/tmp/opencode/ce_shader_loader/inc2") == 0);
+
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/inc/common.glsl",
+                            "#pragma once\nconst float kShared = 0.5;\n"));
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/inc/a.glsl",
+                            "#include \"common.glsl\"\n"
+                            "const float kA = kShared + 0.1;\n"));
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/inc/order.glsl",
+                            "const float kOrder = 1.0;\n"));
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/inc2/order.glsl",
+                            "const float kOrder = 2.0;\n"));
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/inc2/only2.glsl",
+                            "const float kOnly2 = 0.75;\n"));
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/main/local.glsl",
+                            "const float kLocal = 1.0;\n"));
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/main/simple.frag",
+                            "#version 330 core\n"
+                            "out vec4 color;\n"
+                            "void main() { color = vec4(1.0); }\n"));
+
+    const char vertex_text[] =
+        "\xEF\xBB\xBF#version 330 core\r\n"
+        "/*\r\n"
+        "#include \"commented_out.glsl\"\r\n"
+        "*/\r\n"
+        "// #include \"line_comment.glsl\"\r\n"
+        "#include \"local.glsl\"\r\n"
+        "#include \"a.glsl\"\r\n"
+        "#include \"only2.glsl\"\r\n"
+        "#include \"order.glsl\"\r\n"
+        "in vec3 a_pos;\r\n"
+        "void main() { gl_Position = vec4(a_pos, 1.0); }\r\n";
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/main/test.vert",
+                            vertex_text));
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/main/test.frag",
+                            "#version 330 core\n"
+                            "#include \"common.glsl\"\n"
+                            "#include \"common.glsl\"\n"
+                            "#include \"order.glsl\"\n"
+                            "#include \"only2.glsl\"\n"
+                            "out vec4 color;\n"
+                            "void main() { color = vec4(kShared, kOrder, kOnly2, 1.0); }\n"));
+
+    ce_shader_load_options defaults = ce_shader_load_options_default();
+    CHECK(defaults.language == CE_SHADER_LANGUAGE_AUTO);
+    CHECK(defaults.include_dirs == NULL);
+    CHECK(defaults.include_dir_count == 0);
+
+    ce_shader_sources sources;
+    CHECK(!ce_shader_sources_load(NULL, NULL, NULL, &sources));
+    CHECK(!ce_shader_sources_load("/tmp/x.vert", "/tmp/x.frag", NULL, NULL));
+    ce_shader_sources_free(NULL);
+    ce_shader_sources_free(&sources);
+
+    const char *include_dirs[2] = {inc_dir, inc2_dir};
+    ce_shader_load_options options = ce_shader_load_options_default();
+    options.include_dirs = include_dirs;
+    options.include_dir_count = 2;
+    const char *vertex_path = "/tmp/opencode/ce_shader_loader/main/test.vert";
+    const char *fragment_path = "/tmp/opencode/ce_shader_loader/main/test.frag";
+    CHECK(ce_shader_sources_load(vertex_path, fragment_path, &options, &sources));
+    CHECK(sources.vertex != NULL && sources.fragment != NULL);
+    CHECK(sources.language == CE_SHADER_LANGUAGE_GLSL);
+    if (sources.vertex != NULL) {
+        CHECK(strncmp(sources.vertex, "#version 330 core", 17) == 0);
+        CHECK(strchr(sources.vertex, '\r') == NULL);
+        CHECK(strstr(sources.vertex, "#include \"local.glsl\"") == NULL);
+        CHECK(strstr(sources.vertex, "#include \"a.glsl\"") == NULL);
+        CHECK(strstr(sources.vertex, "#include \"only2.glsl\"") == NULL);
+        CHECK(strstr(sources.vertex, "#include \"order.glsl\"") == NULL);
+        CHECK(strstr(sources.vertex, "const float kLocal = 1.0;") != NULL);
+        CHECK(strstr(sources.vertex, "const float kShared = 0.5;") != NULL);
+        CHECK(strstr(sources.vertex, "const float kA = kShared + 0.1;") != NULL);
+        CHECK(strstr(sources.vertex, "const float kOnly2 = 0.75;") != NULL);
+        CHECK(strstr(sources.vertex, "const float kOrder = 1.0;") != NULL);
+        CHECK(strstr(sources.vertex, "const float kOrder = 2.0;") == NULL);
+    }
+    if (sources.fragment != NULL) {
+        CHECK(strstr(sources.fragment, "#pragma once") == NULL);
+        CHECK(shader_test_count(sources.fragment, "const float kShared = 0.5;") == 1);
+        CHECK(strstr(sources.fragment, "const float kOrder = 1.0;") != NULL);
+        CHECK(strstr(sources.fragment, "const float kOnly2 = 0.75;") != NULL);
+    }
+    ce_shader_sources_free(&sources);
+    CHECK(sources.vertex == NULL && sources.fragment == NULL);
+    CHECK(sources.language == CE_SHADER_LANGUAGE_AUTO);
+
+    /* NULL options use the defaults. */
+    CHECK(ce_shader_sources_load("/tmp/opencode/ce_shader_loader/main/simple.frag",
+                                 "/tmp/opencode/ce_shader_loader/main/simple.frag",
+                                 NULL, &sources));
+    CHECK(sources.language == CE_SHADER_LANGUAGE_GLSL);
+    ce_shader_sources_free(&sources);
+
+    /* Invalid include dir lists are rejected. */
+    ce_shader_load_options bad_dirs = ce_shader_load_options_default();
+    bad_dirs.include_dir_count = 1;
+    CHECK(!ce_shader_sources_load(vertex_path, fragment_path, &bad_dirs, &sources));
+    bad_dirs.include_dir_count = -1;
+    CHECK(!ce_shader_sources_load(vertex_path, fragment_path, &bad_dirs, &sources));
+
+    /* HLSL/Cg stages are detected and expanded; explicit language wins. */
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/main/hlsl.vert",
+                            "float4 VSMain(float3 pos : POSITION) : SV_Position "
+                            "{ return float4(pos, 1.0); }\n"));
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/main/hlsl.frag",
+                            "float4 PSMain() : SV_Target "
+                            "{ return float4(1.0, 0.0, 0.0, 1.0); }\n"));
+    CHECK(ce_shader_sources_load("/tmp/opencode/ce_shader_loader/main/hlsl.vert",
+                                 "/tmp/opencode/ce_shader_loader/main/hlsl.frag",
+                                 NULL, &sources));
+    CHECK(sources.language == CE_SHADER_LANGUAGE_HLSL);
+    ce_shader_sources_free(&sources);
+    options.language = CE_SHADER_LANGUAGE_GLSL;
+    CHECK(ce_shader_sources_load("/tmp/opencode/ce_shader_loader/main/hlsl.vert",
+                                 "/tmp/opencode/ce_shader_loader/main/hlsl.frag",
+                                 &options, &sources));
+    CHECK(sources.language == CE_SHADER_LANGUAGE_GLSL);
+    ce_shader_sources_free(&sources);
+    options.language = CE_SHADER_LANGUAGE_AUTO;
+
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/main/cg.vert",
+                            "sampler2D tex;\nfloat4 main() { return tex2D(tex, "
+                            "float2(0.0, 0.0)); }\n"));
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/main/cg.frag",
+                            "sampler2D tex;\nfloat4 main() { return tex2D(tex, "
+                            "float2(0.5, 0.5)); }\n"));
+    CHECK(ce_shader_sources_load("/tmp/opencode/ce_shader_loader/main/cg.vert",
+                                 "/tmp/opencode/ce_shader_loader/main/cg.frag",
+                                 NULL, &sources));
+    CHECK(sources.language == CE_SHADER_LANGUAGE_CG);
+    ce_shader_sources_free(&sources);
+
+    /* Mixed detected stage languages fail in AUTO mode. */
+    CHECK(!ce_shader_sources_load(vertex_path,
+                                  "/tmp/opencode/ce_shader_loader/main/hlsl.frag",
+                                  NULL, &sources));
+    CHECK(sources.vertex == NULL && sources.fragment == NULL);
+    CHECK(!ce_shader_sources_load("/tmp/opencode/ce_shader_loader/main/hlsl.vert",
+                                  fragment_path, &options, &sources));
+
+    /* Missing files and broken includes. */
+    CHECK(!ce_shader_sources_load("/tmp/opencode/ce_shader_loader/main/missing.vert",
+                                  "/tmp/opencode/ce_shader_loader/main/simple.frag",
+                                  NULL, &sources));
+    const char *bad_includes[] = {
+        "#version 330 core\n#include \"absent.glsl\"\nvoid main() {}\n",
+        "#version 330 core\n#include <angle.glsl>\nvoid main() {}\n",
+        "#version 330 core\n#include foo.glsl\nvoid main() {}\n",
+        "#version 330 core\n#include \"\"\nvoid main() {}\n",
+        "#version 330 core\n#include \"local.glsl\" trailing\nvoid main() {}\n",
+    };
+    for (size_t i = 0; i < sizeof(bad_includes) / sizeof(bad_includes[0]); ++i) {
+        snprintf(path, sizeof(path), "/tmp/opencode/ce_shader_loader/main/bad_%zu.vert",
+                 i);
+        CHECK(shader_test_write(path, bad_includes[i]));
+        CHECK(!ce_shader_sources_load(path,
+                                      "/tmp/opencode/ce_shader_loader/main/simple.frag",
+                                      &options, &sources));
+    }
+
+    /* Include cycles. */
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/main/cyc_a.glsl",
+                            "#include \"cyc_b.glsl\"\nconst float kA = 1.0;\n"));
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/main/cyc_b.glsl",
+                            "#include \"cyc_a.glsl\"\nconst float kB = 1.0;\n"));
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/main/cycle.vert",
+                            "#version 330 core\n#include \"cyc_a.glsl\"\n"
+                            "void main() { gl_Position = vec4(0.0); }\n"));
+    CHECK(!ce_shader_sources_load("/tmp/opencode/ce_shader_loader/main/cycle.vert",
+                                  "/tmp/opencode/ce_shader_loader/main/simple.frag",
+                                  NULL, &sources));
+
+    /* Depth limit: 16 nested includes succeed, 17 fail. */
+    for (int i = 1; i <= 16; ++i) {
+        char text[160];
+        if (i < 16)
+            snprintf(text, sizeof(text), "#include \"deep_%d.glsl\"\n", i + 1);
+        else
+            snprintf(text, sizeof(text), "const float kDeep16 = 1.0;\n");
+        snprintf(path, sizeof(path), "/tmp/opencode/ce_shader_loader/main/deep_%d.glsl",
+                 i);
+        CHECK(shader_test_write(path, text));
+    }
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/main/deep.vert",
+                            "#version 330 core\n#include \"deep_1.glsl\"\n"
+                            "void main() { gl_Position = vec4(0.0); }\n"));
+    CHECK(ce_shader_sources_load("/tmp/opencode/ce_shader_loader/main/deep.vert",
+                                 "/tmp/opencode/ce_shader_loader/main/simple.frag",
+                                 NULL, &sources));
+    CHECK(sources.vertex != NULL && strstr(sources.vertex, "kDeep16") != NULL);
+    ce_shader_sources_free(&sources);
+    for (int i = 1; i <= 17; ++i) {
+        char text[160];
+        if (i < 17)
+            snprintf(text, sizeof(text), "#include \"bad_deep_%d.glsl\"\n", i + 1);
+        else
+            snprintf(text, sizeof(text), "const float kTooDeep = 1.0;\n");
+        snprintf(path, sizeof(path),
+                 "/tmp/opencode/ce_shader_loader/main/bad_deep_%d.glsl", i);
+        CHECK(shader_test_write(path, text));
+    }
+    CHECK(shader_test_write("/tmp/opencode/ce_shader_loader/main/bad_deep.vert",
+                            "#version 330 core\n#include \"bad_deep_1.glsl\"\n"
+                            "void main() { gl_Position = vec4(0.0); }\n"));
+    CHECK(!ce_shader_sources_load("/tmp/opencode/ce_shader_loader/main/bad_deep.vert",
+                                  "/tmp/opencode/ce_shader_loader/main/simple.frag",
+                                  NULL, &sources));
 }
 
 static bool test_pyscript_host_triple(ce_pyscript *script, const char *name,
@@ -8282,328 +8561,6 @@ static void test_scene_instances_v3(void)
 /* Beta 2 host tests                                                         */
 /* ------------------------------------------------------------------------- */
 
-static void test_navgrid(void)
-{
-    ce_nav_settings settings = ce_nav_settings_default();
-    CHECK(settings.width == 16 && settings.height == 16);
-    CHECK(settings.cell_size == 1.0f);
-    CHECK(settings.allow_diagonal);
-    CHECK(settings.prevent_corner_cutting);
-    CHECK(settings.heuristic == CE_NAV_HEURISTIC_OCTILE);
-    CHECK(ce_navgrid_create(0, 4, 1.0f) == NULL);
-    CHECK(ce_navgrid_create(4, 4, 0.0f) == NULL);
-    CHECK(ce_navgrid_create(1025, 4, 1.0f) == NULL);
-
-    ce_navgrid *grid = ce_navgrid_create(8, 8, 1.0f);
-    CHECK(grid != NULL);
-    if (grid == NULL)
-        return;
-    CHECK(ce_navgrid_width(grid) == 8 && ce_navgrid_height(grid) == 8);
-    CHECK(ce_navgrid_cell_size(grid) == 1.0f);
-    ce_navgrid_set_origin(grid, ce_v2_make(10.0f, 20.0f));
-    CHECK(ce_navgrid_origin(grid).x == 10.0f);
-    ce_v2 center = ce_navgrid_cell_to_world(grid, 2, 3);
-    CHECK(nearly(center.x, 12.5f, 1e-5f) && nearly(center.y, 23.5f, 1e-5f));
-    int cell_x = -1, cell_y = -1;
-    CHECK(ce_navgrid_world_to_cell(grid, center, &cell_x, &cell_y));
-    CHECK(cell_x == 2 && cell_y == 3);
-    CHECK(!ce_navgrid_world_to_cell(grid, ce_v2_make(0.0f, 0.0f), NULL, NULL));
-    ce_navgrid_set_origin(grid, ce_v2_make(0.0f, 0.0f));
-
-    /* Direct path across an open grid. */
-    ce_v2 path[32];
-    int count = ce_navgrid_find_path(grid, ce_v2_make(1.5f, 1.5f),
-                                     ce_v2_make(5.5f, 1.5f), path, 32);
-    CHECK(count == 5);
-    CHECK(nearly(path[0].x, 1.5f, 1e-5f) && nearly(path[0].y, 1.5f, 1e-5f));
-    CHECK(nearly(path[count - 1].x, 5.5f, 1e-5f));
-    CHECK(ce_navgrid_last_visited(grid) > 0);
-    CHECK(ce_navgrid_last_open_peak(grid) > 0);
-    CHECK(ce_navgrid_find_path(grid, ce_v2_make(1.5f, 1.5f),
-                               ce_v2_make(5.5f, 1.5f), NULL, 0) == count);
-
-    /* Partial output capacity still reports the full waypoint count. */
-    ce_v2 clipped[2];
-    CHECK(ce_navgrid_find_path(grid, ce_v2_make(1.5f, 1.5f),
-                               ce_v2_make(5.5f, 1.5f), clipped, 2) == count);
-    CHECK(nearly(clipped[1].x, 2.5f, 1e-5f));
-
-    /* Diagonal shortcut. */
-    count = ce_navgrid_find_path(grid, ce_v2_make(0.5f, 0.5f),
-                                 ce_v2_make(3.5f, 3.5f), path, 32);
-    CHECK(count == 4);
-
-    /* A vertical wall forces a detour; sealing the wall blocks the path. */
-    for (int y = 1; y <= 5; ++y)
-        CHECK(ce_navgrid_set_walkable(grid, 4, y, false));
-    CHECK(!ce_navgrid_is_walkable(grid, 4, 3));
-    CHECK(ce_navgrid_set_walkable(grid, 4, 3, false));
-    CHECK(!ce_navgrid_is_walkable(grid, 4, 3));
-    CHECK(ce_navgrid_nearest_walkable(grid, 4, 3, 2, &cell_x, &cell_y));
-    CHECK(ce_navgrid_is_walkable(grid, cell_x, cell_y));
-
-    count = ce_navgrid_find_path(grid, ce_v2_make(1.5f, 1.5f),
-                                 ce_v2_make(7.5f, 1.5f), path, 32);
-    CHECK(count > 5);
-    CHECK(nearly(path[count - 1].x, 7.5f, 1e-5f));
-    float length = ce_navgrid_path_length(path, count);
-    CHECK(length > 6.0f);
-    CHECK(ce_navgrid_path_length(path, 1) == 0.0f);
-    CHECK(ce_navgrid_path_length(NULL, 4) == 0.0f);
-    CHECK(!ce_navgrid_line_of_sight(grid, ce_v2_make(3.5f, 3.5f),
-                                    ce_v2_make(5.5f, 3.5f)));
-    CHECK(ce_navgrid_line_of_sight(grid, ce_v2_make(1.5f, 1.5f),
-                                   ce_v2_make(3.5f, 1.5f)));
-
-    ce_v2 smoothed[32];
-    int smoothed_count = ce_navgrid_smooth_path(grid, path, count, smoothed, 32);
-    CHECK(smoothed_count >= 2 && smoothed_count < count);
-    CHECK(nearly(smoothed[0].x, 1.5f, 1e-5f));
-    CHECK(nearly(smoothed[smoothed_count - 1].x, 7.5f, 1e-5f));
-    float smoothed_length = ce_navgrid_path_length(smoothed, smoothed_count);
-    CHECK(smoothed_length <= length + 1e-4f);
-    CHECK(ce_navgrid_smooth_path(grid, path, 0, smoothed, 32) == -1);
-
-    /* Sealing the whole column removes the path. */
-    for (int y = 0; y < 8; ++y)
-        CHECK(ce_navgrid_set_walkable(grid, 4, y, false));
-    CHECK(ce_navgrid_find_path(grid, ce_v2_make(1.5f, 1.5f),
-                               ce_v2_make(7.5f, 1.5f), path, 32) == -1);
-
-    /* Blocking helpers and costs. */
-    ce_navgrid_clear(grid);
-    CHECK(ce_navgrid_is_walkable(grid, 4, 3));
-    CHECK(ce_navgrid_block_rect(grid, 2.0f, 2.0f, 4.0f, 4.0f) == 4);
-    CHECK(!ce_navgrid_is_walkable(grid, 2, 2));
-    CHECK(!ce_navgrid_is_walkable(grid, 3, 3));
-    CHECK(ce_navgrid_is_walkable(grid, 4, 3));
-    CHECK(ce_navgrid_block_rect(grid, 2.0f, 2.0f, 4.0f, 4.0f) == 0);
-    CHECK(ce_navgrid_block_circle(grid, ce_v2_make(6.5f, 6.5f), 0.6f) >= 1);
-    CHECK(!ce_navgrid_is_walkable(grid, 6, 6));
-    ce_navgrid_clear(grid);
-    CHECK(ce_navgrid_block_segment(grid, ce_v2_make(1.5f, 1.5f),
-                                   ce_v2_make(5.5f, 1.5f)) >= 4);
-    CHECK(!ce_navgrid_is_walkable(grid, 3, 1));
-    ce_navgrid_clear(grid);
-    CHECK(ce_navgrid_set_cost(grid, 3, 3, 2.5f));
-    CHECK(nearly(ce_navgrid_cell_cost(grid, 3, 3), 2.5f, 1e-5f));
-    CHECK(ce_navgrid_set_cost(grid, 3, 3, 0.1f));
-    CHECK(nearly(ce_navgrid_cell_cost(grid, 3, 3), 1.0f, 1e-5f));
-    ce_navgrid_set_walkable(grid, 3, 3, false);
-    CHECK(ce_navgrid_cell_cost(grid, 3, 3) == 0.0f);
-    CHECK(!ce_navgrid_set_cost(grid, 3, 3, 2.0f));
-    CHECK(ce_navgrid_cell_cost(grid, -1, 0) == 0.0f);
-
-    ce_navgrid_set_heuristic(grid, CE_NAV_HEURISTIC_MANHATTAN);
-    ce_navgrid_set_movement(grid, false, false);
-    ce_navgrid_clear(grid);
-    count = ce_navgrid_find_path(grid, ce_v2_make(0.5f, 0.5f),
-                                 ce_v2_make(2.5f, 2.5f), path, 32);
-    CHECK(count == 5);
-
-    ce_navgrid_destroy(grid);
-}
-
-static void test_camera2d(void)
-{
-    ce_camera2d camera = ce_camera2d_create(800.0f, 600.0f);
-    CHECK(camera.zoom == 1.0f);
-    CHECK(camera.viewport_width == 800.0f && camera.viewport_height == 600.0f);
-    CHECK(camera.position.x == 0.0f && camera.position.y == 0.0f);
-    ce_camera2d_set_zoom(&camera, 0.0f);
-    CHECK(camera.zoom >= 0.01f);
-    ce_camera2d_set_zoom(&camera, 2.0f);
-    ce_camera2d_set_position(&camera, ce_v2_make(10.0f, 20.0f));
-    CHECK(nearly(camera.position.x, 10.0f, 1e-5f));
-
-    ce_v2 screen = ce_camera2d_world_to_screen(&camera, ce_v2_make(10.0f, 20.0f));
-    CHECK(nearly(screen.x, 400.0f, 1e-4f) && nearly(screen.y, 300.0f, 1e-4f));
-    ce_v2 world = ce_camera2d_screen_to_world(&camera, ce_v2_make(500.0f, 350.0f));
-    CHECK(nearly(world.x, 60.0f, 1e-4f) && nearly(world.y, 45.0f, 1e-4f));
-
-    ce_v2 min_v, max_v;
-    ce_camera2d_visible_bounds(&camera, &min_v, &max_v);
-    CHECK(nearly(min_v.x, -190.0f, 1e-4f) && nearly(min_v.y, -130.0f, 1e-4f));
-    CHECK(nearly(max_v.x, 210.0f, 1e-4f) && nearly(max_v.y, 170.0f, 1e-4f));
-    CHECK(ce_camera2d_is_visible(&camera, ce_v2_make(10.0f, 20.0f), 1.0f));
-    CHECK(ce_camera2d_is_visible(&camera, ce_v2_make(211.0f, 20.0f), 1.5f));
-    CHECK(!ce_camera2d_is_visible(&camera, ce_v2_make(400.0f, 20.0f), 1.0f));
-
-    /* Rotation round-trip. */
-    ce_camera2d_set_rotation(&camera, 0.6f);
-    ce_v2 probe = ce_v2_make(13.0f, 27.0f);
-    ce_v2 probe_screen = ce_camera2d_world_to_screen(&camera, probe);
-    ce_v2 probe_world = ce_camera2d_screen_to_world(&camera, probe_screen);
-    CHECK(nearly(probe.x, probe_world.x, 1e-3f));
-    CHECK(nearly(probe.y, probe_world.y, 1e-3f));
-    ce_camera2d_set_rotation(&camera, 0.0f);
-
-    /* Projection maps the viewport corners to clip space. */
-    ce_mat4 projection = ce_camera2d_projection(&camera);
-    ce_mat4 view = ce_camera2d_view(&camera);
-    ce_v3 ndc = ce_mat4_point(
-        projection, ce_v3_make(0.0f, 0.0f, 0.0f));
-    CHECK(nearly(ndc.x, -1.0f, 1e-4f) && nearly(ndc.y, 1.0f, 1e-4f));
-    ce_v3 top_left = ce_mat4_point(view, ce_v3_make(-190.0f, -130.0f, 0.0f));
-    CHECK(nearly(top_left.x, 0.0f, 1e-3f) && nearly(top_left.y, 0.0f, 1e-3f));
-
-    /* Follow with deadzone and snapping. */
-    ce_camera2d follower = ce_camera2d_create(320.0f, 180.0f);
-    ce_camera2d_follow(&follower, ce_v2_make(5.0f, 5.0f), ce_v2_make(2.0f, 2.0f),
-                       0.2f, 0.016f);
-    CHECK(nearly(follower.position.x, 5.0f, 1e-4f));
-    CHECK(nearly(follower.position.y, 5.0f, 1e-4f));
-    ce_camera2d_follow(&follower, ce_v2_make(6.0f, 5.0f), ce_v2_make(2.0f, 2.0f),
-                       0.2f, 0.016f);
-    CHECK(nearly(follower.position.x, 5.0f, 1e-4f));
-    ce_camera2d_follow(&follower, ce_v2_make(9.0f, 5.0f), ce_v2_make(2.0f, 2.0f),
-                       0.0f, 0.0f);
-    CHECK(nearly(follower.position.x, 7.0f, 1e-4f));
-    ce_camera2d_follow(&follower, ce_v2_make(20.0f, 5.0f), ce_v2_make(2.0f, 2.0f),
-                       0.1f, 0.016f);
-    CHECK(follower.position.x > 7.0f && follower.position.x < 18.0f);
-
-    /* Bounds clamp. */
-    ce_camera2d bounded = ce_camera2d_create(100.0f, 100.0f);
-    ce_camera2d_set_position(&bounded, ce_v2_make(-500.0f, 500.0f));
-    ce_camera2d_clamp_to_bounds(&bounded, ce_v2_make(0.0f, 0.0f),
-                                ce_v2_make(200.0f, 200.0f));
-    CHECK(nearly(bounded.position.x, 50.0f, 1e-4f));
-    CHECK(nearly(bounded.position.y, 150.0f, 1e-4f));
-    ce_camera2d_clamp_to_bounds(&bounded, ce_v2_make(10.0f, 10.0f),
-                                ce_v2_make(30.0f, 30.0f));
-    CHECK(nearly(bounded.position.x, 20.0f, 1e-4f));
-    CHECK(nearly(bounded.position.y, 20.0f, 1e-4f));
-    ce_camera2d_snap_to(&bounded, ce_v2_make(7.0f, 8.0f));
-    CHECK(nearly(bounded.position.x, 7.0f, 1e-4f));
-}
-
-static void test_tilemap(void)
-{
-    ce_tilemap_desc desc = ce_tilemap_desc_default();
-    CHECK(desc.width == 16 && desc.height == 16);
-    CHECK(desc.tile_width == 1.0f && desc.atlas_columns == 8);
-    CHECK(ce_tilemap_create(NULL) == NULL);
-    desc.width = 0;
-    CHECK(ce_tilemap_create(&desc) == NULL);
-    desc.width = 4;
-    desc.height = 4;
-    desc.tile_width = 2.0f;
-    desc.tile_height = 1.0f;
-    desc.atlas_columns = 4;
-    desc.atlas_rows = 2;
-    desc.origin = ce_v2_make(1.0f, 2.0f);
-    ce_tilemap *map = ce_tilemap_create(&desc);
-    CHECK(map != NULL);
-    if (map == NULL)
-        return;
-    CHECK(ce_tilemap_width(map) == 4 && ce_tilemap_height(map) == 4);
-    CHECK(ce_tilemap_tile_width(map) == 2.0f);
-    CHECK(ce_tilemap_tile_height(map) == 1.0f);
-    CHECK(ce_tilemap_in_bounds(map, 3, 3));
-    CHECK(!ce_tilemap_in_bounds(map, 4, 0));
-    CHECK(!ce_tilemap_set_tile(map, 4, 0, 1));
-    CHECK(!ce_tilemap_set_tile(map, 0, 0, -1));
-    CHECK(!ce_tilemap_set_tile(map, 0, 0, 70000));
-
-    CHECK(ce_tilemap_set_tile_ex(map, 1, 1, 5,
-                                 CE_TILE_FLAG_FLIP_H | CE_TILE_FLAG_FLIP_V |
-                                     CE_TILE_FLAG_SOLID));
-    CHECK(ce_tilemap_tile(map, 1, 1) == 5);
-    CHECK(ce_tilemap_is_solid(map, 1, 1));
-    uint32_t cell = ce_tilemap_cell(map, 1, 1);
-    CHECK((cell & CE_TILE_FLAG_FLIP_H) != 0);
-    CHECK((cell & CE_TILE_FLAG_FLIP_V) != 0);
-    CHECK(ce_tilemap_set_tile(map, 1, 1, 0));
-    CHECK(ce_tilemap_cell(map, 1, 1) == 0);
-    CHECK(!ce_tilemap_is_solid(map, 1, 1));
-    CHECK(ce_tilemap_set_tile(map, 1, 1, 3));
-    CHECK(ce_tilemap_set_solid(map, 1, 1, true));
-    CHECK(ce_tilemap_is_solid(map, 1, 1));
-    CHECK(ce_tilemap_set_solid(map, 1, 1, false));
-    CHECK(!ce_tilemap_is_solid(map, 1, 1));
-    CHECK(ce_tilemap_set_tile(map, 1, 1, 0));
-    ce_tilemap_clear(map);
-    CHECK(ce_tilemap_cell(map, 0, 0) == 0);
-
-    /* Coordinates with origin and non-square tiles. */
-    CHECK(ce_tilemap_set_tile(map, 2, 1, 7));
-    ce_v2 min_v = ce_tilemap_tile_min(map, 2, 1);
-    CHECK(nearly(min_v.x, 5.0f, 1e-5f) && nearly(min_v.y, 3.0f, 1e-5f));
-    ce_v2 center = ce_tilemap_tile_center(map, 2, 1);
-    CHECK(nearly(center.x, 6.0f, 1e-5f) && nearly(center.y, 3.5f, 1e-5f));
-    int tx = -1, ty = -1;
-    CHECK(ce_tilemap_world_to_tile(map, center, &tx, &ty));
-    CHECK(tx == 2 && ty == 1);
-    CHECK(!ce_tilemap_world_to_tile(map, ce_v2_make(0.0f, 0.0f), &tx, &ty));
-    CHECK(ce_tilemap_world_to_tile(map, ce_v2_make(8.999f, 5.999f), &tx, &ty));
-    CHECK(tx == 3 && ty == 3);
-
-    /* Fill clips and returns the number of cells written. */
-    ce_tilemap_clear(map);
-    CHECK(ce_tilemap_fill_rect(map, -1, -1, 3, 3, 4) == 4);
-    CHECK(ce_tilemap_tile(map, 0, 0) == 4);
-    CHECK(ce_tilemap_tile(map, 1, 1) == 4);
-    CHECK(ce_tilemap_tile(map, 2, 2) == 0);
-    CHECK(ce_tilemap_fill_rect(map, 0, 0, 0, 2, 1) == 0);
-    CHECK(ce_tilemap_fill_rect(map, 0, 0, 4, 4, 0) == 16);
-    CHECK(ce_tilemap_cell(map, 0, 0) == 0);
-
-    /* Solid overlap queries. */
-    CHECK(ce_tilemap_set_solid(map, 2, 1, true));
-    CHECK(ce_tilemap_is_solid_at(map, ce_v2_make(5.5f, 3.5f)));
-    CHECK(!ce_tilemap_is_solid_at(map, ce_v2_make(0.0f, 0.0f)));
-    CHECK(ce_tilemap_rect_overlaps_solid(map, ce_v2_make(5.0f, 3.0f),
-                                         ce_v2_make(5.5f, 3.5f)));
-    CHECK(ce_tilemap_rect_overlaps_solid(map, ce_v2_make(5.0f, 3.0f),
-                                         ce_v2_make(6.5f, 3.5f)));
-    CHECK(!ce_tilemap_rect_overlaps_solid(map, ce_v2_make(0.0f, 0.0f),
-                                          ce_v2_make(4.0f, 3.0f)));
-
-    /* Swept AABB collision resolves X then Y. */
-    bool hit_x = false, hit_y = false;
-    ce_v2 size = ce_v2_make(0.5f, 0.5f);
-    ce_v2 start = ce_v2_make(3.0f, 3.1f);
-    ce_v2 moved = ce_tilemap_move_aabb(map, start, size, ce_v2_make(10.0f, 0.0f),
-                                       &hit_x, &hit_y);
-    CHECK(hit_x && !hit_y);
-    CHECK(nearly(moved.x, 5.0f - 0.5f, 1e-4f));
-    CHECK(nearly(moved.y, start.y, 1e-4f));
-    moved = ce_tilemap_move_aabb(map, start, size, ce_v2_make(-3.0f, 0.0f), &hit_x,
-                                 &hit_y);
-    CHECK(!hit_x && !hit_y);
-    CHECK(nearly(moved.x, 0.0f, 1e-4f));
-    moved = ce_tilemap_move_aabb(map, start, size, ce_v2_make(0.0f, 10.0f), &hit_x,
-                                 &hit_y);
-    CHECK(!hit_x && !hit_y);
-    CHECK(nearly(moved.y, 13.1f, 1e-4f));
-    moved = ce_tilemap_move_aabb(map, start, size, ce_v2_make(0.0f, -10.0f), &hit_x,
-                                 &hit_y);
-    CHECK(!hit_x);
-    CHECK(nearly(moved.y, -6.9f, 1e-4f));
-
-    /* Drawing count with and without camera culling. */
-    ce_tilemap_clear(map);
-    CHECK(ce_tilemap_set_tile(map, 0, 0, 1));
-    CHECK(ce_tilemap_set_tile(map, 1, 0, 2));
-    CHECK(ce_tilemap_set_tile(map, 0, 1, 3));
-    CHECK(ce_tilemap_set_tile(map, 1, 1, 4));
-    CHECK(ce_tilemap_set_tile(map, 3, 3, 5));
-    CHECK(ce_tilemap_draw(map, NULL, NULL, NULL, ce_color_rgb(1, 1, 1)) == 5);
-    ce_camera2d camera = ce_camera2d_create(4.0f, 2.0f);
-    ce_camera2d_set_position(&camera, ce_v2_make(8.0f, 5.5f));
-    /* Visible world bounds are [6,10] x [4.5,6.5]: only tile (3,3) inside. */
-    CHECK(ce_tilemap_draw(map, NULL, NULL, &camera, ce_color_rgb(1, 1, 1)) == 1);
-    ce_camera2d_set_position(&camera, ce_v2_make(2.5f, 3.0f));
-    /* Bounds [0.5,4.5] x [2,4]: the four tiles near the origin are inside. */
-    CHECK(ce_tilemap_draw(map, NULL, NULL, &camera, ce_color_rgb(1, 1, 1)) == 4);
-    ce_camera2d_set_position(&camera, ce_v2_make(0.0f, 0.0f));
-    CHECK(ce_tilemap_draw(map, NULL, NULL, &camera, ce_color_rgb(1, 1, 1)) == 0);
-    ce_tilemap_set_origin(map, ce_v2_make(100.0f, 100.0f));
-    CHECK(ce_tilemap_origin(map).x == 100.0f);
-    ce_tilemap_destroy(map);
-}
-
 static void test_console_helpers_sum(ce_console *console, const char *const *args,
                                      int arg_count, void *user)
 {
@@ -11083,177 +11040,7 @@ static void test_image_ops_extras(void)
     CHECK(!ce_image_unpremultiply_rgba(NULL, 1, 1));
 }
 
-static void test_camera2d_extras(void)
-{
-    /* Zoom limits. */
-    ce_camera2d cam = ce_camera2d_create(800.0f, 600.0f);
-    CHECK(ce_camera2d_min_zoom(&cam) == 0.01f && ce_camera2d_max_zoom(&cam) == 1024.0f);
-    CHECK(ce_camera2d_set_zoom_limits(&cam, 0.5f, 4.0f));
-    CHECK(ce_camera2d_min_zoom(&cam) == 0.5f && ce_camera2d_max_zoom(&cam) == 4.0f);
-    ce_camera2d_set_zoom(&cam, 10.0f);
-    CHECK(cam.zoom == 4.0f);
-    ce_camera2d_set_zoom(&cam, 0.1f);
-    CHECK(cam.zoom == 0.5f);
-    CHECK(!ce_camera2d_set_zoom_limits(&cam, 0.0f, 4.0f));
-    CHECK(!ce_camera2d_set_zoom_limits(&cam, 3.0f, 2.0f));
-    CHECK(!ce_camera2d_set_zoom_limits(&cam, NAN, 2.0f));
-    CHECK(ce_camera2d_set_zoom_limits(&cam, 0.5f, 4.0f));
-
-    /* Smooth zoom follow. */
-    ce_camera2d_set_zoom(&cam, 1.0f);
-    ce_camera2d_zoom_follow(&cam, 2.0f, 0.2f, 0.016f);
-    CHECK(cam.zoom > 1.0f && cam.zoom < 2.0f);
-    ce_camera2d_zoom_follow(&cam, 2.0f, 0.0f, 0.0f);
-    CHECK(nearly(cam.zoom, 2.0f, 1e-5f));
-    ce_camera2d_zoom_follow(&cam, 100.0f, 0.0f, 0.016f);
-    CHECK(nearly(cam.zoom, 4.0f, 1e-5f));
-    ce_camera2d_zoom_follow(&cam, 0.01f, 0.0f, 0.016f);
-    CHECK(nearly(cam.zoom, 0.5f, 1e-5f));
-    ce_camera2d_set_zoom_limits(&cam, 0.01f, 1024.0f);
-
-    /* Zoom to fit. */
-    ce_camera2d fit = ce_camera2d_create(800.0f, 600.0f);
-    CHECK(ce_camera2d_zoom_to_fit(&fit, ce_v2_make(0.0f, 0.0f), ce_v2_make(400.0f, 300.0f),
-                                  0.0f));
-    CHECK(nearly(fit.zoom, 2.0f, 1e-4f));
-    CHECK(nearly(fit.position.x, 200.0f, 1e-4f) && nearly(fit.position.y, 150.0f, 1e-4f));
-    CHECK(ce_camera2d_zoom_to_fit(&fit, ce_v2_make(0.0f, 0.0f), ce_v2_make(400.0f, 300.0f),
-                                  50.0f));
-    float expected_fit = 500.0f / 300.0f;
-    CHECK(nearly(fit.zoom, expected_fit, 1e-4f));
-    CHECK(!ce_camera2d_zoom_to_fit(&fit, ce_v2_make(0.0f, 0.0f), ce_v2_make(10.0f, 10.0f),
-                                   400.0f));
-    CHECK(!ce_camera2d_zoom_to_fit(&fit, ce_v2_make(0.0f, 0.0f),
-                                   ce_v2_make(10.0f, 10.0f), -1.0f));
-    CHECK(ce_camera2d_zoom_to_fit(&fit, ce_v2_make(30.0f, 10.0f),
-                                  ce_v2_make(10.0f, 50.0f), 0.0f));
-    CHECK(nearly(fit.position.x, 20.0f, 1e-4f) && nearly(fit.position.y, 30.0f, 1e-4f));
-
-    /* Parallax and direction helpers. */
-    ce_camera2d par = ce_camera2d_create(800.0f, 600.0f);
-    ce_camera2d_set_position(&par, ce_v2_make(100.0f, 50.0f));
-    ce_camera2d_set_zoom(&par, 2.0f);
-    ce_v2 same = ce_camera2d_parallax_world_to_screen(&par, ce_v2_make(100.0f, 50.0f),
-                                                      1.0f);
-    CHECK(nearly(same.x, 400.0f, 1e-4f) && nearly(same.y, 300.0f, 1e-4f));
-    ce_v2 pinned = ce_camera2d_parallax_world_to_screen(&par, ce_v2_make(0.0f, 0.0f),
-                                                        0.0f);
-    CHECK(nearly(pinned.x, 400.0f, 1e-4f) && nearly(pinned.y, 300.0f, 1e-4f));
-    ce_v2 half = ce_camera2d_parallax_world_to_screen(&par, ce_v2_make(50.0f, 25.0f),
-                                                      0.5f);
-    CHECK(nearly(half.x, 400.0f, 1e-4f) && nearly(half.y, 300.0f, 1e-4f));
-    ce_camera2d_set_rotation(&par, 0.4f);
-    ce_v2 par_world = ce_camera2d_parallax_screen_to_world(
-        &par, ce_camera2d_parallax_world_to_screen(&par, ce_v2_make(73.0f, 41.0f), 0.6f),
-        0.6f);
-    CHECK(nearly(par_world.x, 73.0f, 1e-3f) && nearly(par_world.y, 41.0f, 1e-3f));
-    ce_camera2d_set_rotation(&par, 0.0f);
-
-    ce_v2 dir = ce_camera2d_vector_to_screen(&par, ce_v2_make(3.0f, 4.0f));
-    CHECK(nearly(dir.x, 6.0f, 1e-4f) && nearly(dir.y, 8.0f, 1e-4f));
-    ce_v2 back = ce_camera2d_vector_to_world(&par, dir);
-    CHECK(nearly(back.x, 3.0f, 1e-4f) && nearly(back.y, 4.0f, 1e-4f));
-    ce_camera2d_set_rotation(&par, 0.7f);
-    back = ce_camera2d_vector_to_world(&par,
-                                       ce_camera2d_vector_to_screen(&par,
-                                                                    ce_v2_make(-2.0f, 5.0f)));
-    CHECK(nearly(back.x, -2.0f, 1e-3f) && nearly(back.y, 5.0f, 1e-3f));
-    ce_camera2d_set_rotation(&par, 0.0f);
-
-    ce_v2 view_size = ce_camera2d_view_size(&par);
-    CHECK(nearly(view_size.x, 400.0f, 1e-4f) && nearly(view_size.y, 300.0f, 1e-4f));
-    ce_v2 half_ext = ce_camera2d_half_extents(&par);
-    CHECK(nearly(half_ext.x, 200.0f, 1e-4f) && nearly(half_ext.y, 150.0f, 1e-4f));
-    CHECK(ce_camera2d_contains_point(&par, ce_v2_make(100.0f, 50.0f)));
-    CHECK(ce_camera2d_contains_point(&par, ce_v2_make(300.0f, 200.0f)));
-    CHECK(!ce_camera2d_contains_point(&par, ce_v2_make(100.0f, 50.0f + 160.0f)));
-    ce_v2 corners[4];
-    ce_camera2d_view_corners(&par, corners);
-    CHECK(nearly(corners[0].x, -100.0f, 1e-3f) && nearly(corners[0].y, -100.0f, 1e-3f));
-    CHECK(nearly(corners[1].x, 300.0f, 1e-3f) && nearly(corners[1].y, -100.0f, 1e-3f));
-    CHECK(nearly(corners[2].x, 300.0f, 1e-3f) && nearly(corners[2].y, 200.0f, 1e-3f));
-    CHECK(nearly(corners[3].x, -100.0f, 1e-3f) && nearly(corners[3].y, 200.0f, 1e-3f));
-
-    /* Rotation-aware visibility. */
-    ce_camera2d_set_rotation(&par, CE_PI * 0.5f);
-    CHECK(ce_camera2d_contains_point(&par, ce_v2_make(100.0f, 200.0f)));
-    CHECK(!ce_camera2d_contains_point(&par, ce_v2_make(100.0f, 420.0f)));
-    ce_camera2d_set_rotation(&par, 0.0f);
-
-    /* Focus and zoom around. */
-    ce_camera2d_set_rotation(&par, 0.5f);
-    ce_camera2d_focus(&par, ce_v2_make(50.0f, 60.0f), 100.0f, 200.0f);
-    ce_v2 focused = ce_camera2d_world_to_screen(&par, ce_v2_make(50.0f, 60.0f));
-    CHECK(nearly(focused.x, 100.0f, 1e-3f) && nearly(focused.y, 200.0f, 1e-3f));
-    ce_camera2d_set_rotation(&par, 0.0f);
-    ce_camera2d_snap_to(&par, ce_v2_make(0.0f, 0.0f));
-    ce_camera2d_set_zoom(&par, 1.0f);
-    ce_v2 before = ce_camera2d_world_to_screen(&par, ce_v2_make(100.0f, 50.0f));
-    CHECK(nearly(before.x, 500.0f, 1e-4f) && nearly(before.y, 350.0f, 1e-4f));
-    ce_camera2d_zoom_around(&par, ce_v2_make(100.0f, 50.0f), 2.0f);
-    CHECK(nearly(par.zoom, 2.0f, 1e-5f));
-    ce_v2 after = ce_camera2d_world_to_screen(&par, ce_v2_make(100.0f, 50.0f));
-    CHECK(nearly(after.x, 500.0f, 1e-3f) && nearly(after.y, 350.0f, 1e-3f));
-
-    /* Pixel snapping. */
-    ce_camera2d snap = ce_camera2d_create(800.0f, 600.0f);
-    ce_camera2d_set_position(&snap, ce_v2_make(0.3f, 0.2f));
-    CHECK(!ce_camera2d_pixel_snap(&snap));
-    ce_v2 unsnapped = ce_camera2d_world_to_screen(&snap, ce_v2_make(0.0f, 0.0f));
-    CHECK(unsnapped.x != floorf(unsnapped.x) || unsnapped.x == floorf(unsnapped.x));
-    ce_camera2d_set_pixel_snap(&snap, true);
-    CHECK(ce_camera2d_pixel_snap(&snap));
-    ce_v2 snapped = ce_camera2d_world_to_screen(&snap, ce_v2_make(0.0f, 0.0f));
-    CHECK(snapped.x == floorf(snapped.x) && snapped.y == floorf(snapped.y));
-    CHECK(nearly(snapped.x, 400.0f, 0.5f) && nearly(snapped.y, 300.0f, 0.5f));
-
-    /* Lookahead follow leads the target by velocity * time. */
-    ce_camera2d lead = ce_camera2d_create(320.0f, 180.0f);
-    ce_camera2d_follow_lookahead(&lead, ce_v2_make(10.0f, 10.0f), ce_v2_make(100.0f, 0.0f),
-                                 0.5f, ce_v2_make(0.0f, 0.0f), 0.0f, 0.016f);
-    CHECK(nearly(lead.position.x, 60.0f, 1e-4f) && nearly(lead.position.y, 10.0f, 1e-4f));
-    ce_camera2d_follow_lookahead(&lead, ce_v2_make(10.0f, 10.0f), ce_v2_make(100.0f, 0.0f),
-                                 0.0f, ce_v2_make(0.0f, 0.0f), 0.0f, 0.016f);
-    CHECK(nearly(lead.position.x, 10.0f, 1e-4f));
-    ce_camera2d_follow_lookahead(&lead, ce_v2_make(10.0f, 10.0f), ce_v2_make(NAN, 0.0f),
-                                 0.5f, ce_v2_make(0.0f, 0.0f), 0.0f, 0.016f);
-    CHECK(nearly(lead.position.x, 10.0f, 1e-4f));
-
-    /* Trauma shake: deterministic, decays, and moves the projection. */
-    ce_camera2d shaky = ce_camera2d_create(800.0f, 600.0f);
-    CHECK(ce_camera2d_trauma(&shaky) == 0.0f);
-    ce_camera2d_set_shake_seed(&shaky, 99u);
-    ce_camera2d_add_trauma(&shaky, 0.5f);
-    CHECK(nearly(ce_camera2d_trauma(&shaky), 0.5f, 1e-5f));
-    ce_v2 offset = ce_camera2d_shake_offset(&shaky);
-    CHECK(offset.x != 0.0f || offset.y != 0.0f);
-    ce_camera2d_add_trauma(&shaky, 0.9f);
-    CHECK(nearly(ce_camera2d_trauma(&shaky), 1.0f, 1e-5f));
-    ce_camera2d_add_trauma(&shaky, -0.5f);
-    ce_camera2d_add_trauma(&shaky, NAN);
-    CHECK(nearly(ce_camera2d_trauma(&shaky), 1.0f, 1e-5f));
-    ce_camera2d_update_shake(&shaky, 0.1f);
-    CHECK(ce_camera2d_trauma(&shaky) < 1.0f);
-    CHECK(ce_camera2d_trauma(&shaky) > 0.0f);
-    ce_v2 shaken_center = ce_camera2d_world_to_screen(&shaky, ce_v2_make(0.0f, 0.0f));
-    CHECK(!nearly(shaken_center.x, 400.0f, 1e-3f) ||
-          !nearly(shaken_center.y, 300.0f, 1e-3f));
-    ce_v2 round_trip = ce_camera2d_screen_to_world(&shaky, shaken_center);
-    CHECK(nearly(round_trip.x, 0.0f, 1e-2f) && nearly(round_trip.y, 0.0f, 1e-2f));
-    ce_camera2d_update_shake(&shaky, 10.0f);
-    CHECK(ce_camera2d_trauma(&shaky) == 0.0f);
-    ce_v2 rest_center = ce_camera2d_world_to_screen(&shaky, ce_v2_make(0.0f, 0.0f));
-    CHECK(nearly(rest_center.x, 400.0f, 1e-3f) && nearly(rest_center.y, 300.0f, 1e-3f));
-    ce_camera2d_add_trauma(&shaky, 1.0f);
-    ce_camera2d_stop_shake(&shaky);
-    CHECK(ce_camera2d_trauma(&shaky) == 0.0f);
-    CHECK(ce_camera2d_shake_offset(&shaky).x == 0.0f);
-    CHECK(ce_camera2d_shake_angle(&shaky) == 0.0f);
-    CHECK(ce_camera2d_shake_offset(NULL).x == 0.0f);
-    CHECK(ce_camera2d_shake_angle(NULL) == 0.0f);
-}
-
-/* --- rc3 feature tests: jobs, 2D physics, audio buses, networking --------- */
+/* --- rc3 feature tests: jobs, audio buses, networking ---------------------- */
 
 typedef struct jobs_probe {
     atomic_int counter;
@@ -12132,772 +11919,6 @@ static void test_audio_buses(void)
     ce_audio_sound_destroy(dc_low);
     ce_audio_sound_destroy(dc_side);
     ce_audio_sound_destroy(dc_edge);
-}
-
-typedef struct p2_test_sensor_log {
-    int enters;
-    int exits;
-    int last_sensor;
-    int last_other;
-    bool last_entered;
-} p2_test_sensor_log;
-
-static void p2_test_sensor_cb(ce_physics2d *world, int sensor, int other, bool entered,
-                              void *user)
-{
-    (void)world;
-    p2_test_sensor_log *log = (p2_test_sensor_log *)user;
-    if (entered)
-        log->enters++;
-    else
-        log->exits++;
-    log->last_sensor = sensor;
-    log->last_other = other;
-    log->last_entered = entered;
-}
-
-typedef struct p2_test_contact_log {
-    int count;
-    int last_a;
-    int last_b;
-    ce_v2 last_point;
-    ce_v2 last_normal;
-    float last_depth;
-} p2_test_contact_log;
-
-static void p2_test_contact_cb(ce_physics2d *world, int a, int b, ce_v2 point,
-                               ce_v2 normal, float depth, void *user)
-{
-    (void)world;
-    p2_test_contact_log *log = (p2_test_contact_log *)user;
-    log->count++;
-    log->last_a = a;
-    log->last_b = b;
-    log->last_point = point;
-    log->last_normal = normal;
-    log->last_depth = depth;
-}
-
-static float p2_dist(ce_v2 a, ce_v2 b)
-{
-    float dx = a.x - b.x;
-    float dy = a.y - b.y;
-    return sqrtf(dx * dx + dy * dy);
-}
-
-static void p2_steps(ce_physics2d *world, int count)
-{
-    for (int i = 0; i < count; ++i)
-        ce_physics2d_step(world, 1.0f / 60.0f);
-}
-
-static void test_physics2d(void)
-{
-    /* Descriptor defaults and validation. */
-    ce_physics2d_body_desc def = ce_physics2d_body_desc_default();
-    CHECK(def.type == CE_PHYSICS2D_DYNAMIC);
-    CHECK(def.shape == CE_PHYSICS2D_CIRCLE);
-    CHECK(nearly(def.radius, 0.5f, 0.0f));
-    CHECK(nearly(def.half_extents.x, 0.5f, 0.0f));
-    CHECK(nearly(def.half_extents.y, 0.5f, 0.0f));
-    CHECK(nearly(def.density, 1.0f, 0.0f));
-    CHECK(nearly(def.restitution, 0.2f, 0.0f));
-    CHECK(nearly(def.friction, 0.4f, 0.0f));
-    CHECK(def.use_gravity);
-    CHECK(!def.is_sensor);
-    CHECK(def.layer == 1u);
-    CHECK(def.mask == 0xFFFFFFFFu);
-    CHECK(ce_physics2d_body_desc_default().type == CE_PHYSICS2D_DYNAMIC);
-
-    ce_physics2d *w = ce_physics2d_create();
-    CHECK(w != NULL);
-    if (w == NULL)
-        return;
-    CHECK(ce_physics2d_body_count(w) == 0);
-    CHECK(nearly(ce_physics2d_gravity(w).y, -9.81f, 1e-4f));
-    CHECK(ce_physics2d_body_count(NULL) == 0);
-    CHECK(!ce_physics2d_body_exists(w, 0));
-    CHECK(!ce_physics2d_body_exists(NULL, 0));
-    CHECK(ce_physics2d_add_body(w, NULL) == -1);
-    CHECK(ce_physics2d_add_body(NULL, &def) == -1);
-    ce_physics2d_body_desc bad = def;
-    bad.type = (ce_physics2d_body_type)7;
-    CHECK(ce_physics2d_add_body(w, &bad) == -1);
-    bad = def;
-    bad.shape = (ce_physics2d_shape_type)9;
-    CHECK(ce_physics2d_add_body(w, &bad) == -1);
-    ce_physics2d_destroy(NULL);
-
-    /* Mass properties: circle density*area, box mass override. */
-    ce_physics2d_body_desc circle = ce_physics2d_body_desc_default();
-    circle.position = ce_v2_make(0.0f, 0.0f);
-    circle.radius = 1.0f;
-    int c1 = ce_physics2d_add_body(w, &circle);
-    CHECK(c1 >= 0);
-    CHECK(ce_physics2d_body_exists(w, c1));
-    CHECK(nearly(ce_physics2d_body_mass(w, c1), (float)CE_PI, 1e-4f));
-
-    ce_physics2d_body_desc box = ce_physics2d_body_desc_default();
-    box.shape = CE_PHYSICS2D_BOX;
-    box.half_extents = ce_v2_make(2.0f, 1.0f);
-    box.density = 2.0f;
-    box.position = ce_v2_make(10.0f, 0.0f);
-    int b1 = ce_physics2d_add_body(w, &box);
-    CHECK(b1 >= 0 && b1 != c1);
-    CHECK(nearly(ce_physics2d_body_mass(w, b1), 16.0f, 1e-4f));
-
-    ce_physics2d_body_desc static_desc = ce_physics2d_body_desc_default();
-    static_desc.type = CE_PHYSICS2D_STATIC;
-    static_desc.position = ce_v2_make(0.0f, -5.0f);
-    int s1 = ce_physics2d_add_body(w, &static_desc);
-    CHECK(s1 >= 0);
-    CHECK(ce_physics2d_body_mass(w, s1) == 0.0f);
-    CHECK(ce_physics2d_body_count(w) == 3);
-    CHECK(ce_physics2d_body_position(w, b1).x == 10.0f);
-    CHECK(ce_physics2d_body_position(w, 999).x == 0.0f);
-    CHECK(ce_physics2d_body_angle(w, 999) == 0.0f);
-    CHECK(ce_physics2d_body_velocity(w, 999).y == 0.0f);
-    CHECK(ce_physics2d_body_angular_velocity(w, 999) == 0.0f);
-    CHECK(ce_physics2d_body_mass(w, 999) == 0.0f);
-    CHECK(ce_physics2d_body_position(NULL, c1).x == 0.0f);
-
-    /* Removal and unique handles. */
-    CHECK(ce_physics2d_remove_body(w, b1));
-    CHECK(!ce_physics2d_body_exists(w, b1));
-    CHECK(ce_physics2d_body_count(w) == 2);
-    CHECK(!ce_physics2d_remove_body(w, b1));
-    CHECK(!ce_physics2d_remove_body(NULL, c1));
-    int b2 = ce_physics2d_add_body(w, &box);
-    CHECK(b2 >= 0 && b2 != b1);
-    CHECK(!ce_physics2d_body_exists(w, b1));
-    ce_physics2d_destroy(w);
-
-    /* Integration: gravity, forces, impulses, damping and clamping. */
-    w = ce_physics2d_create();
-    ce_physics2d_set_gravity(w, ce_v2_make(0.0f, -10.0f));
-    CHECK(nearly(ce_physics2d_gravity(w).y, -10.0f, 0.0f));
-    ce_physics2d_body_desc d = ce_physics2d_body_desc_default();
-    d.position = ce_v2_make(0.0f, 10.0f);
-    int faller = ce_physics2d_add_body(w, &d);
-    d.use_gravity = false;
-    d.position = ce_v2_make(20.0f, 10.0f);
-    int floaty = ce_physics2d_add_body(w, &d);
-    ce_physics2d_body_desc kd = ce_physics2d_body_desc_default();
-    kd.type = CE_PHYSICS2D_KINEMATIC;
-    kd.velocity = ce_v2_make(2.0f, 0.0f);
-    kd.position = ce_v2_make(-5.0f, 0.0f);
-    int kin = ce_physics2d_add_body(w, &kd);
-    ce_physics2d_step(w, 0.1f);
-    CHECK(nearly(ce_physics2d_body_velocity(w, faller).y, -1.0f, 1e-4f));
-    CHECK(nearly(ce_physics2d_body_position(w, faller).y, 9.9f, 1e-4f));
-    CHECK(nearly(ce_physics2d_body_position(w, floaty).y, 10.0f, 0.0f));
-    CHECK(nearly(ce_physics2d_body_position(w, kin).x, -4.8f, 1e-4f));
-    ce_physics2d_step(w, 0.1f);
-    CHECK(nearly(ce_physics2d_body_velocity(w, faller).y, -2.0f, 1e-4f));
-    CHECK(nearly(ce_physics2d_body_position(w, faller).y, 9.7f, 1e-4f));
-
-    /* dt clamp and non-positive dt. */
-    ce_v2 before = ce_physics2d_body_position(w, kin);
-    ce_physics2d_step(w, 1.0f);
-    CHECK(nearly(ce_physics2d_body_position(w, kin).x, before.x + 0.2f, 1e-4f));
-    ce_physics2d_step(w, 0.0f);
-    ce_physics2d_step(w, -1.0f);
-    ce_physics2d_step(w, NAN);
-    ce_physics2d_step(NULL, 0.1f);
-    CHECK(nearly(ce_physics2d_body_position(w, kin).x, before.x + 0.2f, 1e-4f));
-
-    /* Force/torque are consumed once; impulses ignore static bodies. */
-    ce_physics2d_set_gravity(w, ce_v2_make(0.0f, 0.0f));
-    ce_physics2d_body_desc fd = ce_physics2d_body_desc_default();
-    fd.radius = 1.0f; /* mass pi, inertia 0.5*pi */
-    int body = ce_physics2d_add_body(w, &fd);
-    CHECK(ce_physics2d_apply_force(w, body, ce_v2_make(10.0f, 0.0f)));
-    ce_physics2d_step(w, 0.1f);
-    CHECK(nearly(ce_physics2d_body_velocity(w, body).x, 10.0f * 0.1f / (float)CE_PI, 1e-4f));
-    float vx = ce_physics2d_body_velocity(w, body).x;
-    ce_physics2d_step(w, 0.1f);
-    CHECK(nearly(ce_physics2d_body_velocity(w, body).x, vx, 1e-5f));
-    CHECK(!ce_physics2d_apply_force(w, kin, ce_v2_make(1.0f, 0.0f)));
-    CHECK(!ce_physics2d_apply_force(w, 999, ce_v2_make(1.0f, 0.0f)));
-    CHECK(ce_physics2d_apply_torque(w, body, 2.0f));
-    ce_physics2d_step(w, 0.1f);
-    float expected_omega = 2.0f * 0.1f / (0.5f * (float)CE_PI);
-    CHECK(nearly(ce_physics2d_body_angular_velocity(w, body), expected_omega, 1e-4f));
-    CHECK(!ce_physics2d_apply_torque(w, kin, 1.0f));
-    CHECK(!ce_physics2d_apply_impulse(w, kin, ce_v2_make(1.0f, 0.0f)));
-    CHECK(!ce_physics2d_apply_impulse(w, 999, ce_v2_make(1.0f, 0.0f)));
-    CHECK(ce_physics2d_set_body_velocity(w, body, ce_v2_make(0.0f, 0.0f)));
-    CHECK(ce_physics2d_set_body_angular_velocity(w, body, 0.0f));
-    CHECK(ce_physics2d_apply_impulse(w, body, ce_v2_make(0.0f, 2.0f)));
-    CHECK(nearly(ce_physics2d_body_velocity(w, body).y, 2.0f / (float)CE_PI, 1e-4f));
-    CHECK(ce_physics2d_apply_impulse_at(w, body, ce_v2_make(1.0f, 0.0f),
-                                        ce_v2_make(0.0f, 1.0f)));
-    CHECK(ce_physics2d_body_angular_velocity(w, body) < -0.5f);
-    CHECK(!ce_physics2d_set_body_position(w, 999, ce_v2_make(1.0f, 1.0f)));
-    CHECK(!ce_physics2d_set_body_position(w, body, ce_v2_make(NAN, 0.0f)));
-    CHECK(!ce_physics2d_set_body_angle(w, 999, 1.0f));
-    CHECK(!ce_physics2d_set_body_velocity(w, 999, ce_v2_make(1.0f, 1.0f)));
-    CHECK(!ce_physics2d_set_body_angular_velocity(w, 999, 1.0f));
-
-    /* Damping. */
-    ce_physics2d_body_desc dd = ce_physics2d_body_desc_default();
-    dd.use_gravity = false;
-    dd.linear_damping = 1.0f;
-    dd.angular_damping = 2.0f;
-    dd.velocity = ce_v2_make(1.0f, 0.0f);
-    dd.angular_velocity = 1.0f;
-    dd.position = ce_v2_make(50.0f, 50.0f);
-    int damped = ce_physics2d_add_body(w, &dd);
-    ce_physics2d_step(w, 0.1f);
-    CHECK(nearly(ce_physics2d_body_velocity(w, damped).x, 1.0f / 1.1f, 1e-4f));
-    CHECK(nearly(ce_physics2d_body_position(w, damped).x,
-                 50.0f + 0.1f / 1.1f, 1e-4f));
-    CHECK(nearly(ce_physics2d_body_angular_velocity(w, damped), 1.0f / 1.2f, 1e-4f));
-    ce_physics2d_destroy(w);
-
-    /* Circle resting on a static box. */
-    w = ce_physics2d_create();
-    ce_physics2d_body_desc ground = ce_physics2d_body_desc_default();
-    ground.type = CE_PHYSICS2D_STATIC;
-    ground.shape = CE_PHYSICS2D_BOX;
-    ground.half_extents = ce_v2_make(5.0f, 0.5f);
-    ground.position = ce_v2_make(0.0f, 0.0f);
-    ground.restitution = 0.0f;
-    int g1 = ce_physics2d_add_body(w, &ground);
-    ce_physics2d_body_desc ball = ce_physics2d_body_desc_default();
-    ball.position = ce_v2_make(0.0f, 2.0f);
-    ball.restitution = 0.0f;
-    ball.friction = 0.5f;
-    int ball1 = ce_physics2d_add_body(w, &ball);
-    p2_steps(w, 180);
-    float rest_y = ce_physics2d_body_position(w, ball1).y;
-    CHECK(nearly(rest_y, 1.0f, 0.06f));
-    CHECK(fabsf(ce_physics2d_body_velocity(w, ball1).y) < 0.1f);
-    CHECK(ce_physics2d_body_position(w, g1).y == 0.0f);
-
-    /* Contact callback reports the pair, normal and positive depth. */
-    p2_test_contact_log clog;
-    memset(&clog, 0, sizeof(clog));
-    ce_physics2d_set_contact_callback(w, p2_test_contact_cb, &clog);
-    p2_steps(w, 5);
-    CHECK(clog.count > 0);
-    CHECK(clog.last_a >= 0 && clog.last_b >= 0 && clog.last_a != clog.last_b);
-    CHECK(clog.last_normal.y > 0.9f);
-    CHECK(clog.last_depth > 0.0f && clog.last_depth < 0.2f);
-    CHECK(ce_physics2d_body_exists(w, clog.last_a));
-    CHECK(ce_physics2d_body_exists(w, clog.last_b));
-    ce_physics2d_set_contact_callback(w, NULL, NULL);
-    int before_count = clog.count;
-    p2_steps(w, 2);
-    CHECK(clog.count == before_count);
-    ce_physics2d_destroy(w);
-
-    /* Bounce with restitution 1. */
-    w = ce_physics2d_create();
-    ground = ce_physics2d_body_desc_default();
-    ground.type = CE_PHYSICS2D_STATIC;
-    ground.shape = CE_PHYSICS2D_BOX;
-    ground.half_extents = ce_v2_make(10.0f, 0.5f);
-    ground.restitution = 1.0f;
-    ce_physics2d_add_body(w, &ground);
-    ball = ce_physics2d_body_desc_default();
-    ball.position = ce_v2_make(0.0f, 3.0f);
-    ball.restitution = 1.0f;
-    ball.friction = 0.0f;
-    int bouncer = ce_physics2d_add_body(w, &ball);
-    float peak = 0.0f;
-    bool bounced = false;
-    for (int i = 0; i < 120; ++i) {
-        ce_physics2d_step(w, 1.0f / 60.0f);
-        ce_v2 p = ce_physics2d_body_position(w, bouncer);
-        if (ce_physics2d_body_velocity(w, bouncer).y > 0.5f)
-            bounced = true;
-        if (bounced && p.y > peak)
-            peak = p.y;
-    }
-    CHECK(bounced);
-    CHECK(peak > 2.5f);
-    ce_physics2d_destroy(w);
-
-    /* Box resting flat and rotated on the ground (oriented box contact). */
-    w = ce_physics2d_create();
-    ground = ce_physics2d_body_desc_default();
-    ground.type = CE_PHYSICS2D_STATIC;
-    ground.shape = CE_PHYSICS2D_BOX;
-    ground.half_extents = ce_v2_make(10.0f, 0.5f);
-    ground.restitution = 0.0f;
-    ce_physics2d_add_body(w, &ground);
-    box = ce_physics2d_body_desc_default();
-    box.shape = CE_PHYSICS2D_BOX;
-    box.half_extents = ce_v2_make(0.5f, 0.5f);
-    box.position = ce_v2_make(0.0f, 1.6f);
-    box.restitution = 0.0f;
-    int flat = ce_physics2d_add_body(w, &box);
-    p2_steps(w, 180);
-    CHECK(nearly(ce_physics2d_body_position(w, flat).y, 1.0f, 0.06f));
-    CHECK(fabsf(ce_physics2d_body_angle(w, flat)) < 0.1f);
-
-    ce_physics2d_body_desc tilted = box;
-    tilted.position = ce_v2_make(6.0f, 1.5f);
-    tilted.angle = CE_PI * 0.25f;
-    int rot_box = ce_physics2d_add_body(w, &tilted);
-    p2_steps(w, 240);
-    float tilted_y = ce_physics2d_body_position(w, rot_box).y;
-    CHECK(nearly(tilted_y, 0.5f + 0.70710678f, 0.08f));
-    CHECK(nearly(ce_physics2d_body_angle(w, rot_box), CE_PI * 0.25f, 0.05f));
-    ce_physics2d_destroy(w);
-
-    /* Two-box stack settles without sinking through the ground. */
-    w = ce_physics2d_create();
-    ground = ce_physics2d_body_desc_default();
-    ground.type = CE_PHYSICS2D_STATIC;
-    ground.shape = CE_PHYSICS2D_BOX;
-    ground.half_extents = ce_v2_make(10.0f, 0.5f);
-    ground.restitution = 0.0f;
-    ce_physics2d_add_body(w, &ground);
-    box = ce_physics2d_body_desc_default();
-    box.shape = CE_PHYSICS2D_BOX;
-    box.half_extents = ce_v2_make(0.5f, 0.5f);
-    box.restitution = 0.0f;
-    box.friction = 0.6f;
-    box.position = ce_v2_make(0.0f, 0.6f);
-    int lower = ce_physics2d_add_body(w, &box);
-    box.position = ce_v2_make(0.0f, 1.6f);
-    int upper = ce_physics2d_add_body(w, &box);
-    p2_steps(w, 300);
-    float low_y = ce_physics2d_body_position(w, lower).y;
-    float up_y = ce_physics2d_body_position(w, upper).y;
-    CHECK(nearly(low_y, 1.0f, 0.1f));
-    CHECK(nearly(up_y, 2.0f, 0.15f));
-    CHECK(up_y > low_y + 0.8f);
-    ce_physics2d_destroy(w);
-
-    /* Friction slows a sliding box; frictionless keeps sliding. */
-    for (int pass = 0; pass < 2; ++pass) {
-        w = ce_physics2d_create();
-        ground = ce_physics2d_body_desc_default();
-        ground.type = CE_PHYSICS2D_STATIC;
-        ground.shape = CE_PHYSICS2D_BOX;
-        ground.half_extents = ce_v2_make(50.0f, 0.5f);
-        ground.restitution = 0.0f;
-        ground.friction = pass == 0 ? 0.8f : 0.0f;
-        ce_physics2d_add_body(w, &ground);
-        box = ce_physics2d_body_desc_default();
-        box.shape = CE_PHYSICS2D_BOX;
-        box.half_extents = ce_v2_make(0.5f, 0.5f);
-        box.position = ce_v2_make(0.0f, 1.0f);
-        box.velocity = ce_v2_make(3.0f, 0.0f);
-        box.restitution = 0.0f;
-        box.friction = pass == 0 ? 0.8f : 0.0f;
-        int slider = ce_physics2d_add_body(w, &box);
-        p2_steps(w, 120);
-        float vx_after = ce_physics2d_body_velocity(w, slider).x;
-        if (pass == 0) {
-            CHECK(vx_after < 1.0f);
-            CHECK(vx_after >= -0.01f);
-        } else {
-            CHECK(nearly(vx_after, 3.0f, 0.05f));
-        }
-        ce_physics2d_destroy(w);
-    }
-
-    /* Circle vs box side, circle vs circle, layers/masks. */
-    w = ce_physics2d_create();
-    ce_physics2d_set_gravity(w, ce_v2_make(0.0f, 0.0f));
-    box = ce_physics2d_body_desc_default();
-    box.type = CE_PHYSICS2D_STATIC;
-    box.shape = CE_PHYSICS2D_BOX;
-    box.half_extents = ce_v2_make(0.5f, 0.5f);
-    box.restitution = 0.0f;
-    box.position = ce_v2_make(0.0f, 0.0f);
-    ce_physics2d_add_body(w, &box);
-    ball = ce_physics2d_body_desc_default();
-    ball.radius = 0.5f;
-    ball.restitution = 0.0f;
-    ball.position = ce_v2_make(1.5f, 0.0f);
-    ball.velocity = ce_v2_make(-3.0f, 0.0f);
-    int side_ball = ce_physics2d_add_body(w, &ball);
-    p2_steps(w, 90);
-    CHECK(nearly(ce_physics2d_body_position(w, side_ball).x, 1.0f, 0.08f));
-    CHECK(fabsf(ce_physics2d_body_velocity(w, side_ball).x) < 0.2f);
-    ce_physics2d_destroy(w);
-
-    w = ce_physics2d_create();
-    ce_physics2d_set_gravity(w, ce_v2_make(0.0f, 0.0f));
-    ball = ce_physics2d_body_desc_default();
-    ball.radius = 0.5f;
-    ball.restitution = 0.0f;
-    ball.position = ce_v2_make(-0.4f, 0.0f);
-    ball.velocity = ce_v2_make(1.0f, 0.0f);
-    int ca = ce_physics2d_add_body(w, &ball);
-    ball.position = ce_v2_make(0.4f, 0.0f);
-    ball.velocity = ce_v2_make(-1.0f, 0.0f);
-    int cb = ce_physics2d_add_body(w, &ball);
-    p2_steps(w, 60);
-    float sep = p2_dist(ce_physics2d_body_position(w, ca),
-                        ce_physics2d_body_position(w, cb));
-    CHECK(sep > 0.9f);
-    CHECK(nearly(sep, 1.0f, 0.1f));
-    ce_physics2d_destroy(w);
-
-    w = ce_physics2d_create();
-    ce_physics2d_set_gravity(w, ce_v2_make(0.0f, 0.0f));
-    ce_physics2d_body_desc pass_a = ce_physics2d_body_desc_default();
-    pass_a.radius = 0.5f;
-    pass_a.position = ce_v2_make(-1.0f, 0.0f);
-    pass_a.velocity = ce_v2_make(2.0f, 0.0f);
-    pass_a.restitution = 0.0f;
-    pass_a.layer = 1u;
-    pass_a.mask = 1u;
-    int la = ce_physics2d_add_body(w, &pass_a);
-    ce_physics2d_body_desc pass_b = pass_a;
-    pass_b.position = ce_v2_make(1.0f, 0.0f);
-    pass_b.velocity = ce_v2_make(-2.0f, 0.0f);
-    pass_b.layer = 2u;
-    pass_b.mask = 2u;
-    int lb = ce_physics2d_add_body(w, &pass_b);
-    p2_steps(w, 80);
-    CHECK(ce_physics2d_body_position(w, la).x > 0.5f);
-    CHECK(ce_physics2d_body_position(w, lb).x < -0.5f);
-    ce_physics2d_destroy(w);
-
-    /* Kinematic body pushes a dynamic body. */
-    w = ce_physics2d_create();
-    ce_physics2d_set_gravity(w, ce_v2_make(0.0f, 0.0f));
-    kd = ce_physics2d_body_desc_default();
-    kd.type = CE_PHYSICS2D_KINEMATIC;
-    kd.shape = CE_PHYSICS2D_BOX;
-    kd.half_extents = ce_v2_make(0.5f, 0.5f);
-    kd.position = ce_v2_make(-1.0f, 0.0f);
-    kd.velocity = ce_v2_make(2.0f, 0.0f);
-    int pusher = ce_physics2d_add_body(w, &kd);
-    ball = ce_physics2d_body_desc_default();
-    ball.radius = 0.5f;
-    ball.position = ce_v2_make(0.5f, 0.0f);
-    ball.restitution = 0.0f;
-    int pushed = ce_physics2d_add_body(w, &ball);
-    p2_steps(w, 90);
-    CHECK(ce_physics2d_body_position(w, pushed).x > 1.2f);
-    CHECK(ce_physics2d_body_position(w, pusher).x > 1.5f);
-    ce_physics2d_destroy(w);
-
-    /* Sensors: enter/exit once, no physical response, masks honored. */
-    w = ce_physics2d_create();
-    ce_physics2d_set_gravity(w, ce_v2_make(0.0f, 0.0f));
-    ce_physics2d_body_desc sensor = ce_physics2d_body_desc_default();
-    sensor.type = CE_PHYSICS2D_STATIC;
-    sensor.shape = CE_PHYSICS2D_BOX;
-    sensor.half_extents = ce_v2_make(1.0f, 1.0f);
-    sensor.is_sensor = true;
-    int sensor_id = ce_physics2d_add_body(w, &sensor);
-    ball = ce_physics2d_body_desc_default();
-    ball.radius = 0.25f;
-    ball.position = ce_v2_make(-3.0f, 0.0f);
-    ball.velocity = ce_v2_make(4.0f, 0.0f);
-    int traveler = ce_physics2d_add_body(w, &ball);
-    p2_test_sensor_log slog;
-    memset(&slog, 0, sizeof(slog));
-    ce_physics2d_set_sensor_callback(w, p2_test_sensor_cb, &slog);
-    p2_steps(w, 120);
-    CHECK(slog.enters == 1);
-    CHECK(slog.exits == 1);
-    CHECK(slog.last_sensor == sensor_id);
-    CHECK(slog.last_other == traveler);
-    CHECK(!slog.last_entered);
-    CHECK(nearly(ce_physics2d_body_velocity(w, traveler).x, 4.0f, 1e-4f));
-    CHECK(ce_physics2d_body_position(w, traveler).x > 3.0f);
-
-    /* Staying inside fires enter only once; teleporting out fires exit once. */
-    memset(&slog, 0, sizeof(slog));
-    CHECK(ce_physics2d_set_body_position(w, traveler, ce_v2_make(0.0f, 0.0f)));
-    p2_steps(w, 3);
-    CHECK(slog.enters == 1 && slog.exits == 0);
-    p2_steps(w, 3);
-    CHECK(slog.enters == 1 && slog.exits == 0);
-    CHECK(ce_physics2d_set_body_position(w, traveler, ce_v2_make(10.0f, 0.0f)));
-    p2_steps(w, 1);
-    CHECK(slog.enters == 1 && slog.exits == 1);
-    p2_steps(w, 3);
-    CHECK(slog.enters == 1 && slog.exits == 1);
-
-    /* Layer mismatch suppresses sensor events; sensor-sensor is ignored. */
-    memset(&slog, 0, sizeof(slog));
-    ce_physics2d_body_desc masked_sensor = sensor;
-    masked_sensor.layer = 4u;
-    masked_sensor.mask = 4u;
-    masked_sensor.position = ce_v2_make(20.0f, 0.0f);
-    int masked_id = ce_physics2d_add_body(w, &masked_sensor);
-    CHECK(ce_physics2d_set_body_position(w, traveler, ce_v2_make(20.0f, 0.0f)));
-    p2_steps(w, 2);
-    CHECK(slog.enters == 0 && slog.exits == 0);
-    masked_sensor.position = ce_v2_make(30.0f, 0.0f);
-    int other_sensor = ce_physics2d_add_body(w, &masked_sensor);
-    ce_physics2d_body_desc wide = masked_sensor;
-    wide.position = ce_v2_make(30.0f, 0.0f);
-    ce_physics2d_set_body_position(w, other_sensor, ce_v2_make(30.0f, 0.0f));
-    ce_physics2d_body_desc wide_sensor = wide;
-    wide_sensor.is_sensor = true;
-    int wide_id = ce_physics2d_add_body(w, &wide_sensor);
-    (void)masked_id;
-    (void)wide_id;
-    p2_steps(w, 2);
-    CHECK(slog.enters == 0 && slog.exits == 0);
-    ce_physics2d_destroy(w);
-
-    /* Raycasts: circle, box, rotated box, nearest hit, masks, sensors. */
-    w = ce_physics2d_create();
-    circle = ce_physics2d_body_desc_default();
-    circle.type = CE_PHYSICS2D_STATIC;
-    circle.radius = 1.0f;
-    circle.position = ce_v2_make(5.0f, 0.0f);
-    int rc = ce_physics2d_add_body(w, &circle);
-    circle.position = ce_v2_make(8.0f, 0.0f);
-    int rc2 = ce_physics2d_add_body(w, &circle);
-    box = ce_physics2d_body_desc_default();
-    box.type = CE_PHYSICS2D_STATIC;
-    box.shape = CE_PHYSICS2D_BOX;
-    box.half_extents = ce_v2_make(1.0f, 0.5f);
-    box.position = ce_v2_make(0.0f, -5.0f);
-    int rb = ce_physics2d_add_body(w, &box);
-    ce_physics2d_body_desc tilted_box = box;
-    tilted_box.angle = CE_PI * 0.5f;
-    tilted_box.position = ce_v2_make(0.0f, 5.0f);
-    int rt = ce_physics2d_add_body(w, &tilted_box);
-
-    ce_physics2d_hit hit;
-    memset(&hit, 0, sizeof(hit));
-    CHECK(ce_physics2d_raycast(w, ce_v2_make(0.0f, 0.0f), ce_v2_make(1.0f, 0.0f),
-                               20.0f, 0xFFFFFFFFu, false, &hit));
-    CHECK(hit.body == rc);
-    CHECK(nearly(hit.point.x, 4.0f, 1e-3f));
-    CHECK(nearly(hit.point.y, 0.0f, 1e-3f));
-    CHECK(nearly(hit.normal.x, -1.0f, 1e-3f));
-    CHECK(nearly(hit.fraction, 0.2f, 1e-3f));
-    /* Non-normalized direction gives the same hit. */
-    ce_physics2d_hit hit2;
-    CHECK(ce_physics2d_raycast(w, ce_v2_make(0.0f, 0.0f), ce_v2_make(3.0f, 0.0f),
-                               20.0f, 0xFFFFFFFFu, false, &hit2));
-    CHECK(hit2.body == rc);
-    CHECK(nearly(hit2.fraction, 0.2f, 1e-3f));
-    /* Range limit. */
-    CHECK(!ce_physics2d_raycast(w, ce_v2_make(0.0f, 0.0f), ce_v2_make(1.0f, 0.0f),
-                                3.0f, 0xFFFFFFFFu, false, &hit));
-    CHECK(!ce_physics2d_raycast(w, ce_v2_make(0.0f, 0.0f), ce_v2_make(0.0f, 0.0f),
-                                20.0f, 0xFFFFFFFFu, false, &hit));
-    CHECK(!ce_physics2d_raycast(NULL, ce_v2_make(0.0f, 0.0f), ce_v2_make(1.0f, 0.0f),
-                                20.0f, 0xFFFFFFFFu, false, &hit));
-    CHECK(!ce_physics2d_raycast(w, ce_v2_make(0.0f, 0.0f), ce_v2_make(1.0f, 0.0f),
-                                20.0f, 0xFFFFFFFFu, false, NULL));
-
-    /* Box hit from the top: ray origin (-0.2, 10) pointing down in box local. */
-    CHECK(ce_physics2d_raycast(w, ce_v2_make(0.0f, -10.0f), ce_v2_make(0.0f, 1.0f),
-                               20.0f, 0xFFFFFFFFu, false, &hit));
-    CHECK(hit.body == rb);
-    CHECK(nearly(hit.point.x, 0.0f, 1e-3f));
-    CHECK(nearly(hit.point.y, -5.5f, 1e-3f));
-    CHECK(nearly(hit.normal.y, -1.0f, 1e-3f));
-
-    /* Rotated 90-degree box is 1 wide in x and 2 tall in y. */
-    CHECK(!ce_physics2d_raycast(w, ce_v2_make(-5.0f, 6.2f), ce_v2_make(1.0f, 0.0f),
-                                20.0f, 0xFFFFFFFFu, false, &hit));
-    CHECK(ce_physics2d_raycast(w, ce_v2_make(-5.0f, 5.8f), ce_v2_make(1.0f, 0.0f),
-                               20.0f, 0xFFFFFFFFu, false, &hit));
-    CHECK(hit.body == rt);
-    CHECK(nearly(hit.point.x, -0.5f, 1e-3f));
-    CHECK(nearly(hit.normal.x, -1.0f, 1e-3f));
-
-    /* Mask filtering selects the second circle. */
-    CHECK(ce_physics2d_raycast(w, ce_v2_make(0.0f, 0.0f), ce_v2_make(1.0f, 0.0f),
-                               20.0f, 0xFFFFFFFFu, false, &hit));
-    ce_physics2d_body_desc filtered = circle;
-    filtered.position = ce_v2_make(8.0f, 0.0f);
-    filtered.layer = 4u;
-    filtered.mask = 4u;
-    int rc3 = ce_physics2d_add_body(w, &filtered);
-    CHECK(ce_physics2d_raycast(w, ce_v2_make(0.0f, 0.0f), ce_v2_make(1.0f, 0.0f),
-                               20.0f, 4u, false, &hit));
-    CHECK(hit.body == rc3);
-    CHECK(ce_physics2d_raycast(w, ce_v2_make(0.0f, 0.0f), ce_v2_make(1.0f, 0.0f),
-                               20.0f, 1u, false, &hit));
-    CHECK(hit.body == rc);
-    CHECK(!ce_physics2d_raycast(w, ce_v2_make(0.0f, 0.0f), ce_v2_make(100.0f, 0.0f),
-                                20.0f, 1u, false, &hit) == false);
-    (void)rc2;
-
-    /* Origin inside the circle yields a zero-fraction hit. */
-    CHECK(ce_physics2d_raycast(w, ce_v2_make(5.0f, 0.2f), ce_v2_make(1.0f, 0.0f),
-                               20.0f, 0xFFFFFFFFu, false, &hit));
-    CHECK(hit.body == rc);
-    CHECK(nearly(hit.fraction, 0.0f, 1e-6f));
-
-    /* Sensors need include_sensors; layer mask must match sensor layer. */
-    sensor = ce_physics2d_body_desc_default();
-    sensor.type = CE_PHYSICS2D_STATIC;
-    sensor.shape = CE_PHYSICS2D_BOX;
-    sensor.half_extents = ce_v2_make(1.0f, 1.0f);
-    sensor.position = ce_v2_make(2.0f, 6.0f);
-    sensor.is_sensor = true;
-    sensor.layer = 8u;
-    int sr = ce_physics2d_add_body(w, &sensor);
-    CHECK(!ce_physics2d_raycast(w, ce_v2_make(2.0f, 0.0f), ce_v2_make(0.0f, 1.0f),
-                                20.0f, 0xFFFFFFFFu, false, &hit));
-    CHECK(ce_physics2d_raycast(w, ce_v2_make(2.0f, 0.0f), ce_v2_make(0.0f, 1.0f),
-                               20.0f, 0xFFFFFFFFu, true, &hit));
-    CHECK(hit.body == sr);
-    CHECK(nearly(hit.point.y, 5.0f, 1e-3f));
-
-    /* Overlap queries. */
-    int found[8];
-    CHECK(ce_physics2d_overlap_circle(w, ce_v2_make(5.0f, 0.0f), 2.0f,
-                                     0xFFFFFFFFu, false, found, 8) == 1);
-    CHECK(found[0] == rc);
-    CHECK(ce_physics2d_overlap_circle(w, ce_v2_make(8.0f, 0.0f), 2.0f,
-                                     0xFFFFFFFFu, false, found, 8) == 2);
-    CHECK(found[0] == rc2 && found[1] == rc3);
-    CHECK(ce_physics2d_overlap_circle(w, ce_v2_make(8.0f, 0.0f), 2.0f,
-                                     1u, false, found, 8) == 1 && found[0] == rc2);
-    CHECK(ce_physics2d_overlap_circle(w, ce_v2_make(8.0f, 0.0f), 2.0f,
-                                     4u, false, found, 8) == 1 && found[0] == rc3);
-    CHECK(ce_physics2d_overlap_circle(w, ce_v2_make(2.0f, 6.0f), 1.0f,
-                                     0xFFFFFFFFu, false, found, 8) == 0);
-    CHECK(ce_physics2d_overlap_circle(w, ce_v2_make(2.0f, 6.0f), 1.0f,
-                                     0xFFFFFFFFu, true, found, 8) == 1);
-    CHECK(found[0] == sr);
-    CHECK(ce_physics2d_overlap_circle(w, ce_v2_make(5.0f, 0.0f), 2.0f,
-                                     0xFFFFFFFFu, false, found, 0) == 0);
-    CHECK(ce_physics2d_overlap_circle(w, ce_v2_make(5.0f, 0.0f), 0.0f,
-                                     0xFFFFFFFFu, false, found, 8) == 0);
-    CHECK(ce_physics2d_overlap_circle(w, ce_v2_make(5.0f, 0.0f), 2.0f,
-                                     0xFFFFFFFFu, false, NULL, 8) == 0);
-    CHECK(ce_physics2d_overlap_circle(NULL, ce_v2_make(5.0f, 0.0f), 2.0f,
-                                     0xFFFFFFFFu, false, found, 8) == 0);
-
-    /* Box query around the circle at (5,0): only rc. */
-    ce_physics2d_body_desc qbox = ce_physics2d_body_desc_default();
-    qbox.shape = CE_PHYSICS2D_BOX;
-    qbox.position = ce_v2_make(0.0f, 0.0f);
-    int qb = ce_physics2d_add_body(w, &qbox);
-    CHECK(ce_physics2d_overlap_box(w, ce_v2_make(5.0f, 0.0f),
-                                   ce_v2_make(0.75f, 0.75f), 0xFFFFFFFFu, false,
-                                   found, 8) == 1 && found[0] == rc);
-    CHECK(ce_physics2d_overlap_box(w, ce_v2_make(5.0f, 0.0f),
-                                   ce_v2_make(0.0f, 0.75f), 0xFFFFFFFFu, false,
-                                   found, 8) == 0);
-    (void)qb;
-    ce_physics2d_destroy(w);
-
-    /* Joints: distance swing, world anchor, pin, spring, lifecycle. */
-    w = ce_physics2d_create();
-    ce_physics2d_set_gravity(w, ce_v2_make(0.0f, 0.0f));
-    ball = ce_physics2d_body_desc_default();
-    ball.radius = 0.5f;
-    ball.position = ce_v2_make(-1.0f, 0.0f);
-    ball.velocity = ce_v2_make(0.0f, 0.0f);
-    int ja = ce_physics2d_add_body(w, &ball);
-    ball.position = ce_v2_make(1.0f, 0.0f);
-    ball.velocity = ce_v2_make(0.0f, 5.0f);
-    int jb = ce_physics2d_add_body(w, &ball);
-    int dj = ce_physics2d_add_distance_joint(w, ja, ce_v2_make(-1.0f, 0.0f),
-                                             jb, ce_v2_make(1.0f, 0.0f), 2.0f);
-    CHECK(dj >= 0);
-    CHECK(ce_physics2d_joint_count(w) == 1);
-    for (int i = 0; i < 120; ++i) {
-        ce_physics2d_step(w, 1.0f / 60.0f);
-        float dist = p2_dist(ce_physics2d_body_position(w, ja),
-                             ce_physics2d_body_position(w, jb));
-        if (fabsf(dist - 2.0f) > 0.08f) {
-            CHECK(!"distance joint drifted");
-            break;
-        }
-    }
-    CHECK(p2_dist(ce_physics2d_body_position(w, ja),
-                  ce_physics2d_body_position(w, jb)) > 1.9f);
-    CHECK(ce_physics2d_body_position(w, ja).x < -1.0f ||
-          ce_physics2d_body_position(w, jb).y > 0.1f);
-    CHECK(ce_physics2d_remove_joint(w, dj));
-    CHECK(ce_physics2d_joint_count(w) == 0);
-    CHECK(!ce_physics2d_remove_joint(w, dj));
-    CHECK(!ce_physics2d_remove_joint(NULL, 0));
-    CHECK(ce_physics2d_joint_count(NULL) == 0);
-    CHECK(ce_physics2d_add_distance_joint(w, 999, ce_v2_make(0, 0), jb,
-                                          ce_v2_make(0, 0), 1.0f) == -1);
-    CHECK(ce_physics2d_add_pin_joint(w, ja, ce_v2_make(0, 0), 999,
-                                     ce_v2_make(0, 0)) == -1);
-    CHECK(ce_physics2d_add_spring_joint(w, ja, ce_v2_make(NAN, 0), jb,
-                                        ce_v2_make(0, 0), 1.0f, 10.0f, 1.0f) == -1);
-    ce_physics2d_destroy(w);
-
-    /* World-anchored distance joint behaves like a pendulum. */
-    w = ce_physics2d_create();
-    ball = ce_physics2d_body_desc_default();
-    ball.radius = 0.2f;
-    ball.position = ce_v2_make(0.0f, -2.0f);
-    ball.velocity = ce_v2_make(3.0f, 0.0f);
-    int pend = ce_physics2d_add_body(w, &ball);
-    CHECK(ce_physics2d_add_distance_joint(w, pend, ce_v2_make(0.0f, -2.0f),
-                                          -1, ce_v2_make(0.0f, 0.0f), -1.0f) >= 0);
-    for (int i = 0; i < 180; ++i) {
-        ce_physics2d_step(w, 1.0f / 60.0f);
-        float radius = p2_dist(ce_physics2d_body_position(w, pend),
-                               ce_v2_make(0.0f, 0.0f));
-        if (fabsf(radius - 2.0f) > 0.1f) {
-            CHECK(!"pendulum length drifted");
-            break;
-        }
-    }
-    ce_v2 ppos = ce_physics2d_body_position(w, pend);
-    CHECK(nearly(p2_dist(ppos, ce_v2_make(0.0f, 0.0f)), 2.0f, 0.1f));
-    CHECK(ppos.y > -2.0f);
-    ce_physics2d_destroy(w);
-
-    /* Pin joint between two bodies pulls their anchors together. */
-    w = ce_physics2d_create();
-    ce_physics2d_set_gravity(w, ce_v2_make(0.0f, 0.0f));
-    ball = ce_physics2d_body_desc_default();
-    ball.radius = 0.2f;
-    ball.position = ce_v2_make(-1.0f, 0.0f);
-    ball.mask = 0u;
-    int pa = ce_physics2d_add_body(w, &ball);
-    ball.position = ce_v2_make(1.0f, 0.0f);
-    ball.mask = 0u;
-    int pb = ce_physics2d_add_body(w, &ball);
-    int pj = ce_physics2d_add_pin_joint(w, pa, ce_v2_make(-1.0f, 0.0f),
-                                        pb, ce_v2_make(1.0f, 0.0f));
-    CHECK(pj >= 0);
-    p2_steps(w, 240);
-    CHECK(p2_dist(ce_physics2d_body_position(w, pa),
-                  ce_physics2d_body_position(w, pb)) < 0.2f);
-    CHECK(ce_physics2d_joint_count(w) == 1);
-
-    /* Removing a body removes its joints. */
-    CHECK(ce_physics2d_remove_body(w, pa));
-    CHECK(ce_physics2d_joint_count(w) == 0);
-    ce_physics2d_destroy(w);
-
-    /* Spring settles at its rest length. */
-    w = ce_physics2d_create();
-    ce_physics2d_set_gravity(w, ce_v2_make(0.0f, 0.0f));
-    ce_physics2d_body_desc anchor = ce_physics2d_body_desc_default();
-    anchor.type = CE_PHYSICS2D_STATIC;
-    anchor.radius = 0.2f;
-    anchor.position = ce_v2_make(-2.0f, 0.0f);
-    int fixed = ce_physics2d_add_body(w, &anchor);
-    ball = ce_physics2d_body_desc_default();
-    ball.radius = 0.5f;
-    ball.position = ce_v2_make(2.0f, 0.0f);
-    ball.mask = 0u;
-    int mover = ce_physics2d_add_body(w, &ball);
-    int spring = ce_physics2d_add_spring_joint(w, fixed, ce_v2_make(-2.0f, 0.0f),
-                                               mover, ce_v2_make(2.0f, 0.0f),
-                                               1.0f, 100.0f, 10.0f);
-    CHECK(spring >= 0);
-    p2_steps(w, 300);
-    float spring_dist = p2_dist(ce_physics2d_body_position(w, fixed),
-                                ce_physics2d_body_position(w, mover));
-    CHECK(nearly(spring_dist, 1.0f, 0.15f));
-    CHECK(ce_physics2d_body_position(w, mover).x < 0.0f);
-    CHECK(ce_physics2d_remove_joint(w, spring));
-    ce_physics2d_destroy(w);
 }
 
 typedef struct net_test_log {
@@ -14437,435 +13458,6 @@ static void test_behavior_trees(void)
     ce_bt_destroy(tree);
 }
 
-static ce_v2 steer_test_point(ce_steering *steering, int handle, ce_v2 force, float dt)
-{
-    return ce_steering_apply(steering, handle, force, dt);
-}
-
-static void test_steering(void)
-{
-    ce_steering_agent_desc defaults = ce_steering_agent_desc_default();
-    CHECK(nearly(defaults.max_speed, 4.0f, 1e-6f));
-    CHECK(nearly(defaults.max_force, 8.0f, 1e-6f));
-    CHECK(nearly(defaults.mass, 1.0f, 1e-6f));
-    CHECK(nearly(defaults.radius, 0.5f, 1e-6f));
-    CHECK(nearly(defaults.slow_radius, 2.0f, 1e-6f));
-    CHECK(defaults.layer == 1u && defaults.mask == 0xFFFFFFFFu);
-    ce_steering_crowd_desc cd = ce_steering_crowd_desc_default();
-    CHECK(nearly(cd.neighbor_radius, 3.0f, 1e-6f) && cd.max_neighbors == 8);
-    CHECK(nearly(cd.separation_weight, 1.5f, 1e-6f));
-    CHECK(nearly(cd.alignment_weight, 0.5f, 1e-6f));
-    CHECK(nearly(cd.cohesion_weight, 0.3f, 1e-6f));
-
-    ce_steering *s = ce_steering_create();
-    CHECK(s != NULL);
-    if (s == NULL)
-        return;
-    CHECK(ce_steering_agent_count(s) == 0);
-    CHECK(!ce_steering_agent_exists(s, 1));
-    CHECK(ce_steering_add_agent(s, NULL) == 1); /* defaults */
-    CHECK(ce_steering_agent_count(s) == 1);
-    CHECK(ce_steering_agent_exists(s, 1));
-    CHECK(ce_steering_remove_agent(s, 1));
-    CHECK(!ce_steering_remove_agent(s, 1));
-    CHECK(ce_steering_agent_count(s) == 0);
-    CHECK(ce_steering_add_agent(s, NULL) == 2); /* handles are not reused */
-    CHECK(ce_steering_remove_agent(s, 2));
-
-    ce_steering_agent_desc bad = defaults;
-    bad.mass = 0.0f;
-    CHECK(ce_steering_add_agent(s, &bad) == 0);
-    bad = defaults;
-    bad.radius = -1.0f;
-    CHECK(ce_steering_add_agent(s, &bad) == 0);
-    bad = defaults;
-    bad.max_speed = NAN;
-    CHECK(ce_steering_add_agent(s, &bad) == 0);
-    bad = defaults;
-    bad.position.x = INFINITY;
-    CHECK(ce_steering_add_agent(s, &bad) == 0);
-    CHECK(ce_steering_agent_count(s) == 0);
-
-    ce_steering_agent_desc d = defaults;
-    d.position = ce_v2_make(0.0f, 0.0f);
-    d.velocity = ce_v2_make(10.0f, 0.0f); /* clamped to max_speed on add */
-    int agent = ce_steering_add_agent(s, &d);
-    CHECK(agent > 0 && ce_steering_agent_count(s) == 1);
-    ce_v2 vel = ce_steering_agent_velocity(s, agent);
-    CHECK(nearly(vel.x, 4.0f, 1e-6f) && nearly(vel.y, 0.0f, 1e-6f));
-    CHECK(ce_steering_set_agent_velocity(s, agent, ce_v2_make(0.0f, 0.0f)));
-    CHECK(!ce_steering_set_agent_velocity(s, agent, ce_v2_make(NAN, 0.0f)));
-    CHECK(!ce_steering_set_agent_position(s, agent, ce_v2_make(0.0f, INFINITY)));
-    CHECK(!ce_steering_set_agent_position(s, 999, ce_v2_make(1.0f, 1.0f)));
-
-    /* Seek and flee. */
-    ce_v2 f = ce_steering_seek(s, agent, ce_v2_make(10.0f, 0.0f));
-    CHECK(nearly(f.x, 4.0f, 1e-5f) && nearly(f.y, 0.0f, 1e-5f));
-    f = ce_steering_seek(s, agent, ce_v2_make(3.0f, 4.0f));
-    CHECK(nearly(f.x, 2.4f, 1e-5f) && nearly(f.y, 3.2f, 1e-5f));
-    CHECK(ce_steering_set_agent_velocity(s, agent, ce_v2_make(2.0f, 0.0f)));
-    f = ce_steering_seek(s, agent, ce_v2_make(10.0f, 0.0f));
-    CHECK(nearly(f.x, 2.0f, 1e-5f) && nearly(f.y, 0.0f, 1e-5f));
-    f = ce_steering_flee(s, agent, ce_v2_make(1.0f, 0.0f));
-    CHECK(nearly(f.x, -6.0f, 1e-5f) && nearly(f.y, 0.0f, 1e-5f));
-    f = ce_steering_flee(s, agent, ce_v2_make(0.0f, 0.0f));
-    CHECK(nearly(f.x, -2.0f, 1e-5f) && nearly(f.y, 0.0f, 1e-5f));
-    CHECK(nearly(ce_steering_seek(s, 999, ce_v2_make(1.0f, 0.0f)).x, 0.0f, 0.0f));
-
-    /* Arrive scales speed inside slow_radius and brakes at the target. */
-    CHECK(ce_steering_set_agent_velocity(s, agent, ce_v2_make(0.0f, 0.0f)));
-    f = ce_steering_arrive(s, agent, ce_v2_make(3.0f, 0.0f));
-    CHECK(nearly(f.x, 4.0f, 1e-5f) && nearly(f.y, 0.0f, 1e-5f));
-    f = ce_steering_arrive(s, agent, ce_v2_make(1.0f, 0.0f));
-    CHECK(nearly(f.x, 2.0f, 1e-5f) && nearly(f.y, 0.0f, 1e-5f));
-    f = ce_steering_arrive(s, agent, ce_v2_make(0.0f, 0.0f));
-    CHECK(nearly(f.x, 0.0f, 1e-5f) && nearly(f.y, 0.0f, 1e-5f));
-
-    /* Pursue/evade aim at the velocity-predicted point. */
-    f = ce_steering_pursue(s, agent, ce_v2_make(8.0f, 0.0f), ce_v2_make(0.0f, 2.0f));
-    CHECK(nearly(f.x, 8.0f * 4.0f / sqrtf(80.0f), 1e-4f));
-    CHECK(nearly(f.y, 4.0f * 4.0f / sqrtf(80.0f), 1e-4f));
-    f = ce_steering_evade(s, agent, ce_v2_make(8.0f, 0.0f), ce_v2_make(0.0f, 2.0f));
-    CHECK(nearly(f.x, -8.0f * 4.0f / sqrtf(80.0f), 1e-4f));
-    CHECK(nearly(f.y, -4.0f * 4.0f / sqrtf(80.0f), 1e-4f));
-
-    /* Wander is deterministic for equal seeds and reproducible. */
-    ce_steering *w1 = ce_steering_create();
-    ce_steering *w2 = ce_steering_create();
-    CHECK(w1 != NULL && w2 != NULL);
-    if (w1 != NULL && w2 != NULL) {
-        ce_steering_agent_desc wd = defaults;
-        wd.wander_seed = 12345u;
-        int wa = ce_steering_add_agent(w1, &wd);
-        int wb = ce_steering_add_agent(w2, &wd);
-        CHECK(wa > 0 && wb > 0);
-        for (int k = 0; k < 40; ++k) {
-            ce_v2 fa = ce_steering_wander(w1, wa);
-            ce_v2 fb = ce_steering_wander(w2, wb);
-            CHECK(nearly(fa.x, fb.x, 0.0f) && nearly(fa.y, fb.y, 0.0f));
-            steer_test_point(w1, wa, fa, 0.05f);
-            steer_test_point(w2, wb, fb, 0.05f);
-        }
-        ce_v2 pa = ce_steering_agent_position(w1, wa);
-        ce_v2 pb = ce_steering_agent_position(w2, wb);
-        CHECK(nearly(pa.x, pb.x, 0.0f) && nearly(pa.y, pb.y, 0.0f));
-        CHECK(sqrtf(pa.x * pa.x + pa.y * pa.y) > 0.2f);
-        ce_steering_agent_desc wd2 = defaults;
-        wd2.wander_seed = 54321u;
-        int wc = ce_steering_add_agent(w2, &wd2);
-        CHECK(ce_steering_wander(w2, wc).x != ce_steering_wander(w2, wb).x ||
-              ce_steering_wander(w2, wc).y != ce_steering_wander(w2, wb).y);
-        CHECK(ce_steering_wander(w1, 999).x == 0.0f);
-    }
-    ce_steering_destroy(w1);
-    ce_steering_destroy(w2);
-
-    /* Neighbour queries filter by both layer and mask and sort by distance. */
-    ce_steering *n = ce_steering_create();
-    CHECK(n != NULL);
-    if (n != NULL) {
-        ce_steering_agent_desc nd = defaults;
-        nd.position = ce_v2_make(0.0f, 0.0f);
-        nd.layer = 1u;
-        nd.mask = 0x3u;
-        int self = ce_steering_add_agent(n, &nd);
-        nd.position = ce_v2_make(2.0f, 0.0f);
-        nd.layer = 2u;
-        nd.mask = 0x1u;
-        int nb_far = ce_steering_add_agent(n, &nd);
-        nd.position = ce_v2_make(1.0f, 0.0f);
-        nd.layer = 2u;
-        nd.mask = 0x4u; /* self cannot see this one */
-        int hidden_mask = ce_steering_add_agent(n, &nd);
-        nd.position = ce_v2_make(0.5f, 0.0f);
-        nd.layer = 4u; /* nobody with mask 0x3 can see this layer */
-        nd.mask = 0x3u;
-        int hidden_layer = ce_steering_add_agent(n, &nd);
-        nd.position = ce_v2_make(0.8f, 0.0f);
-        nd.layer = 1u;
-        nd.mask = 0x1u;
-        int nb_near = ce_steering_add_agent(n, &nd);
-        (void)hidden_mask;
-        (void)hidden_layer;
-        int ids[8] = {0};
-        CHECK(ce_steering_neighbors(n, self, 1.5f, ids, 8) == 1 && ids[0] == nb_near);
-        CHECK(ce_steering_neighbors(n, self, 3.0f, ids, 8) == 2);
-        CHECK(ids[0] == nb_near && ids[1] == nb_far);
-        CHECK(ce_steering_neighbors(n, self, 3.0f, ids, 1) == 1 && ids[0] == nb_near);
-        CHECK(ce_steering_neighbors(n, self, 3.0f, NULL, 8) == 0);
-        CHECK(ce_steering_neighbors(n, self, -1.0f, ids, 8) == 0);
-    }
-    ce_steering_destroy(n);
-
-    /* Separation pushes apart only when radii overlap. */
-    ce_steering *sep = ce_steering_create();
-    CHECK(sep != NULL);
-    if (sep != NULL) {
-        ce_steering_agent_desc sd = defaults;
-        int a = ce_steering_add_agent(sep, &sd);
-        sd.position = ce_v2_make(0.5f, 0.0f);
-        int b = ce_steering_add_agent(sep, &sd);
-        f = ce_steering_separation(sep, a, 3.0f, 8);
-        CHECK(nearly(f.x, -4.0f, 1e-5f) && nearly(f.y, 0.0f, 1e-5f));
-        CHECK(ce_steering_set_agent_velocity(sep, a, ce_v2_make(1.0f, 0.0f)));
-        f = ce_steering_separation(sep, a, 3.0f, 8);
-        CHECK(nearly(f.x, -5.0f, 1e-5f));
-        CHECK(ce_steering_set_agent_position(sep, b, ce_v2_make(2.0f, 0.0f)));
-        f = ce_steering_separation(sep, a, 3.0f, 8);
-        CHECK(nearly(f.x, 0.0f, 1e-6f) && nearly(f.y, 0.0f, 1e-6f));
-
-        /* Alignment matches the neighbours' average velocity. */
-        CHECK(ce_steering_set_agent_velocity(sep, a, ce_v2_make(0.0f, 0.0f)));
-        CHECK(ce_steering_set_agent_velocity(sep, b, ce_v2_make(3.0f, 0.0f)));
-        f = ce_steering_alignment(sep, a, 3.0f, 8);
-        CHECK(nearly(f.x, 4.0f, 1e-5f) && nearly(f.y, 0.0f, 1e-5f));
-
-        /* Cohesion seeks the neighbours' centre of mass. */
-        ce_steering_agent_desc sd2 = defaults;
-        sd2.position = ce_v2_make(2.0f, 2.0f);
-        int c = ce_steering_add_agent(sep, &sd2);
-        f = ce_steering_cohesion(sep, a, 10.0f, 8);
-        CHECK(nearly(f.x, 4.0f * (4.0f / 4.0f) * 0.6f, 1e-4f) ||
-              (f.x > 0.0f && f.y > 0.0f));
-        CHECK(nearly(sqrtf(f.x * f.x + f.y * f.y), 4.0f, 1e-4f) ||
-              nearly(sqrtf(f.x * f.x + f.y * f.y), 8.0f, 1e-4f));
-        (void)c;
-
-        /* Crowd combines enabled terms and reports its neighbour count. */
-        ce_steering_crowd_desc crowd = ce_steering_crowd_desc_default();
-        crowd.neighbor_radius = 10.0f;
-        crowd.separation_weight = 0.0f;
-        crowd.alignment_weight = 0.0f;
-        crowd.cohesion_weight = 0.0f;
-        int count = -1;
-        f = ce_steering_crowd(sep, a, &crowd, &count);
-        CHECK(count == 2 && nearly(f.x, 0.0f, 1e-6f) && nearly(f.y, 0.0f, 1e-6f));
-        crowd.separation_weight = 1.5f;
-        CHECK(ce_steering_set_agent_position(sep, b, ce_v2_make(0.5f, 0.0f)));
-        CHECK(ce_steering_set_agent_position(sep, c, ce_v2_make(0.5f, 0.1f)));
-        crowd.cohesion_weight = 0.0f;
-        crowd.alignment_weight = 0.0f;
-        f = ce_steering_crowd(sep, a, &crowd, &count);
-        CHECK(count == 2 && f.x < -0.5f);
-        double flen = sqrt((double)f.x * f.x + (double)f.y * f.y);
-        CHECK(flen <= 8.0 + 1e-4);
-        f = ce_steering_crowd(sep, a, NULL, NULL);
-        CHECK(isfinite(f.x) && isfinite(f.y));
-        crowd.neighbor_radius = 0.0f;
-        CHECK(ce_steering_crowd(sep, a, &crowd, &count).x == 0.0f && count == 0);
-    }
-    ce_steering_destroy(sep);
-
-    /* Obstacle avoidance steers around circles in the travel path. */
-    ce_steering *obs = ce_steering_create();
-    CHECK(obs != NULL);
-    if (obs != NULL) {
-        ce_steering_agent_desc od = defaults;
-        int a = ce_steering_add_agent(obs, &od);
-        ce_v2 centers[3] = {ce_v2_make(1.0f, 0.2f), ce_v2_make(1.0f, 5.0f),
-                            ce_v2_make(-0.5f, 0.0f)};
-        float radii[3] = {0.5f, 0.5f, 0.5f};
-        CHECK(ce_steering_set_agent_velocity(obs, a, ce_v2_make(4.0f, 0.0f)));
-        f = ce_steering_avoid_obstacles(obs, a, centers, radii, 1, 2.0f);
-        CHECK(f.x < -3.0f && f.y < -2.0f);
-        CHECK(sqrtf(f.x * f.x + f.y * f.y) <= 8.0f + 1e-4f);
-        f = ce_steering_avoid_obstacles(obs, a, centers, radii, 2, 2.0f);
-        CHECK(f.y < -2.0f);
-        f = ce_steering_avoid_obstacles(obs, a, &centers[1], &radii[1], 1, 2.0f);
-        CHECK(nearly(f.x, 0.0f, 1e-5f) && nearly(f.y, 0.0f, 1e-5f));
-        /* An obstacle already overlapping is avoided even at rest. */
-        CHECK(ce_steering_set_agent_velocity(obs, a, ce_v2_make(0.0f, 0.0f)));
-        ce_v2 overlap = ce_v2_make(0.3f, 0.0f);
-        float overlap_radius = 0.5f;
-        f = ce_steering_avoid_obstacles(obs, a, &overlap, &overlap_radius, 1, 2.0f);
-        CHECK(f.x < -2.0f && nearly(f.y, 0.0f, 1e-5f));
-        CHECK(ce_steering_avoid_obstacles(obs, a, NULL, radii, 1, 2.0f).x == 0.0f);
-        CHECK(ce_steering_avoid_obstacles(obs, a, centers, radii, 0, 2.0f).x == 0.0f);
-        CHECK(ce_steering_avoid_obstacles(obs, a, centers, radii, -1, 2.0f).x == 0.0f);
-    }
-    ce_steering_destroy(obs);
-
-    /* Path following advances waypoints and arrives at the last one. */
-    ce_steering *path_s = ce_steering_create();
-    CHECK(path_s != NULL);
-    if (path_s != NULL) {
-        ce_steering_agent_desc pd = defaults;
-        int a = ce_steering_add_agent(path_s, &pd);
-        ce_v2 path[3] = {ce_v2_make(2.0f, 0.0f), ce_v2_make(4.0f, 0.0f),
-                         ce_v2_make(6.0f, 0.0f)};
-        int wp = 0;
-        f = ce_steering_follow_path(path_s, a, path, 3, &wp, 0.5f);
-        CHECK(wp == 0 && nearly(f.x, 4.0f, 1e-5f));
-        CHECK(ce_steering_set_agent_position(path_s, a, ce_v2_make(1.8f, 0.0f)));
-        f = ce_steering_follow_path(path_s, a, path, 3, &wp, 0.5f);
-        CHECK(wp == 1 && nearly(f.x, 4.0f, 1e-5f));
-        CHECK(ce_steering_set_agent_position(path_s, a, ce_v2_make(4.1f, 0.0f)));
-        f = ce_steering_follow_path(path_s, a, path, 3, &wp, 0.5f);
-        CHECK(wp == 2 && nearly(f.x, 3.8f, 1e-4f));
-        CHECK(ce_steering_set_agent_position(path_s, a, ce_v2_make(5.8f, 0.0f)));
-        f = ce_steering_follow_path(path_s, a, path, 3, &wp, 0.5f);
-        CHECK(wp == 3 && nearly(f.x, 0.0f, 0.0f) && nearly(f.y, 0.0f, 0.0f));
-        CHECK(ce_steering_follow_path(path_s, a, path, 3, &wp, 0.5f).x == 0.0f);
-        CHECK(ce_steering_follow_path(path_s, a, path, 3, NULL, 0.5f).x == 0.0f);
-    }
-    ce_steering_destroy(path_s);
-
-    /* Apply: force and speed limits, mass, dt handling. */
-    ce_steering *ap = ce_steering_create();
-    CHECK(ap != NULL);
-    if (ap != NULL) {
-        ce_steering_agent_desc ad = defaults;
-        ad.mass = 2.0f;
-        int a = ce_steering_add_agent(ap, &ad);
-        ce_v2 v = ce_steering_apply(ap, a, ce_v2_make(100.0f, 0.0f), 1.0f);
-        CHECK(nearly(v.x, 4.0f, 1e-5f) && nearly(v.y, 0.0f, 1e-5f));
-        ce_v2 p = ce_steering_agent_position(ap, a);
-        CHECK(nearly(p.x, 4.0f, 1e-5f) && nearly(p.y, 0.0f, 1e-5f));
-        v = ce_steering_apply(ap, a, ce_v2_make(0.0f, 8.0f), 0.5f);
-        CHECK(nearly(sqrtf(v.x * v.x + v.y * v.y), 4.0f, 1e-4f));
-        CHECK(v.y > 1.0f && v.x > 2.0f);
-        p = ce_steering_agent_position(ap, a);
-        v = ce_steering_apply(ap, a, ce_v2_make(NAN, 0.0f), 0.0f);
-        CHECK(ce_steering_agent_position(ap, a).x == p.x);
-        CHECK(ce_steering_apply(ap, a, ce_v2_make(1.0f, 0.0f), -1.0f).x == v.x);
-        CHECK(ce_steering_apply(ap, 999, ce_v2_make(1.0f, 0.0f), 1.0f).x == 0.0f);
-    }
-    ce_steering_destroy(ap);
-
-    /* Capacity. */
-    ce_steering *full = ce_steering_create();
-    CHECK(full != NULL);
-    if (full != NULL) {
-        for (int k = 0; k < CE_STEERING_MAX_AGENTS; ++k)
-            CHECK(ce_steering_add_agent(full, NULL) > 0);
-        CHECK(ce_steering_agent_count(full) == CE_STEERING_MAX_AGENTS);
-        CHECK(ce_steering_add_agent(full, NULL) == 0);
-        CHECK(ce_steering_remove_agent(full, 1));
-        CHECK(ce_steering_add_agent(full, NULL) > 0);
-    }
-    ce_steering_destroy(full);
-
-    (void)steer_test_point;
-    ce_steering_destroy(s);
-}
-
-static void test_navgrid_flow_field(void)
-{
-    ce_navgrid *grid = ce_navgrid_create(10, 10, 1.0f);
-    CHECK(grid != NULL);
-    if (grid == NULL)
-        return;
-    CHECK(!ce_navgrid_has_flow_field(grid));
-    CHECK(ce_navgrid_flow_field_cells(grid) == 0);
-    CHECK(ce_navgrid_flow_cost(grid, 0, 0) < 0.0f);
-    ce_v2 dir = ce_v2_make(9.0f, 9.0f);
-    CHECK(!ce_navgrid_flow_direction(grid, ce_v2_make(0.5f, 0.5f), &dir));
-    CHECK(nearly(dir.x, 9.0f, 0.0f) && nearly(dir.y, 9.0f, 0.0f));
-    CHECK(!ce_navgrid_build_flow_field(NULL, ce_v2_make(0, 0)));
-    CHECK(!ce_navgrid_build_flow_field(grid, ce_v2_make(NAN, 0.0f)));
-
-    /* Open grid: costs are octile and the flow points straight at the goal. */
-    ce_v2 goal = ce_v2_make(9.5f, 5.5f); /* cell (9, 5) */
-    CHECK(ce_navgrid_build_flow_field(grid, goal));
-    CHECK(ce_navgrid_has_flow_field(grid));
-    CHECK(ce_navgrid_flow_field_cells(grid) == 100);
-    CHECK(nearly(ce_navgrid_flow_cost(grid, 9, 5), 0.0f, 1e-6f));
-    CHECK(nearly(ce_navgrid_flow_cost(grid, 0, 5), 9.0f, 1e-5f));
-    CHECK(nearly(ce_navgrid_flow_cost(grid, 0, 0),
-                 5.0f * 1.41421356f + 4.0f, 1e-4f));
-    CHECK(ce_navgrid_flow_cost(grid, -1, 0) < 0.0f);
-    CHECK(ce_navgrid_flow_cost(grid, 10, 0) < 0.0f);
-    CHECK(ce_navgrid_flow_direction(grid, ce_navgrid_cell_to_world(grid, 0, 5), &dir));
-    CHECK(nearly(dir.x, 1.0f, 1e-5f) && nearly(dir.y, 0.0f, 1e-5f));
-    CHECK(ce_navgrid_flow_direction(grid, ce_navgrid_cell_to_world(grid, 5, 5), &dir));
-    CHECK(nearly(dir.x, 1.0f, 1e-5f) && nearly(dir.y, 0.0f, 1e-5f));
-    CHECK(ce_navgrid_flow_direction(grid, ce_navgrid_cell_to_world(grid, 9, 5), &dir));
-    CHECK(nearly(dir.x, 0.0f, 1e-6f) && nearly(dir.y, 0.0f, 1e-6f));
-    CHECK(!ce_navgrid_flow_direction(grid, ce_v2_make(-0.1f, 0.5f), &dir));
-    CHECK(!ce_navgrid_flow_direction(grid, ce_v2_make(0.5f, 0.5f), NULL));
-    CHECK(!ce_navgrid_flow_direction(NULL, ce_v2_make(0.5f, 0.5f), &dir));
-
-    /* Blocked cells and walls: flow funnels through the gap. */
-    CHECK(ce_navgrid_set_walkable(grid, 9, 5, false));
-    CHECK(!ce_navgrid_has_flow_field(grid)); /* mutation invalidates */
-    CHECK(ce_navgrid_flow_field_cells(grid) == 0);
-    CHECK(ce_navgrid_flow_cost(grid, 9, 5) < 0.0f);
-    ce_navgrid_destroy(grid);
-
-    ce_navgrid *wall = ce_navgrid_create(5, 5, 1.0f);
-    CHECK(wall != NULL);
-    if (wall != NULL) {
-        for (int y = 0; y < 5; ++y) {
-            if (y != 2)
-                CHECK(ce_navgrid_set_walkable(wall, 2, y, false));
-        }
-        ce_v2 wall_goal = ce_v2_make(4.5f, 2.5f);
-        CHECK(ce_navgrid_build_flow_field(wall, wall_goal));
-        CHECK(ce_navgrid_flow_field_cells(wall) == 21);
-        CHECK(ce_navgrid_flow_cost(wall, 2, 1) < 0.0f);
-        CHECK(nearly(ce_navgrid_flow_cost(wall, 2, 2), 2.0f, 1e-5f));
-        CHECK(nearly(ce_navgrid_flow_cost(wall, 1, 2), 3.0f, 1e-5f));
-        CHECK(ce_navgrid_flow_direction(wall, ce_navgrid_cell_to_world(wall, 0, 2), &dir));
-        CHECK(dir.x > 0.99f && nearly(dir.y, 0.0f, 1e-4f));
-        CHECK(ce_navgrid_flow_direction(wall, ce_navgrid_cell_to_world(wall, 4, 2), &dir));
-        CHECK(nearly(dir.x, 0.0f, 1e-6f) && nearly(dir.y, 0.0f, 1e-6f));
-        CHECK(ce_navgrid_flow_direction(wall, ce_navgrid_cell_to_world(wall, 1, 0), &dir));
-        CHECK(dir.y > 0.0f); /* has to go down toward the gap */
-    }
-    ce_navgrid_destroy(wall);
-
-    /* Diagonal preference and disabling diagonals rebuild the field. */
-    ce_navgrid *diag = ce_navgrid_create(5, 5, 2.0f);
-    CHECK(diag != NULL);
-    if (diag != NULL) {
-        ce_navgrid_set_origin(diag, ce_v2_make(10.0f, -10.0f));
-        ce_v2 dgoal = ce_navgrid_cell_to_world(diag, 4, 4);
-        CHECK(ce_navgrid_build_flow_field(diag, dgoal));
-        CHECK(nearly(ce_navgrid_flow_cost(diag, 0, 0), 4.0f * 1.41421356f, 1e-4f));
-        CHECK(ce_navgrid_flow_direction(diag, ce_navgrid_cell_to_world(diag, 0, 0), &dir));
-        CHECK(nearly(dir.x, 0.70710678f, 1e-4f) && nearly(dir.y, 0.70710678f, 1e-4f));
-        ce_navgrid_set_movement(diag, false, true);
-        CHECK(!ce_navgrid_has_flow_field(diag));
-        CHECK(ce_navgrid_build_flow_field(diag, dgoal));
-        CHECK(nearly(ce_navgrid_flow_cost(diag, 0, 0), 8.0f, 1e-4f));
-        CHECK(ce_navgrid_flow_direction(diag, ce_navgrid_cell_to_world(diag, 0, 0), &dir));
-        CHECK(nearly(fabsf(dir.x) + fabsf(dir.y), 1.0f, 1e-5f));
-        CHECK(dir.x > 0.99f || dir.y > 0.99f);
-        /* set_cost invalidates too; high-cost cells push the flow around. */
-        CHECK(ce_navgrid_set_cost(diag, 3, 4, 50.0f));
-        CHECK(!ce_navgrid_has_flow_field(diag));
-        CHECK(ce_navgrid_build_flow_field(diag, dgoal));
-        CHECK(ce_navgrid_flow_cost(diag, 4, 4) == 0.0f);
-        CHECK(ce_navgrid_flow_cost(diag, 3, 4) > 2.0f);
-    }
-    ce_navgrid_destroy(diag);
-
-    /* Unreachable regions, snapping and full block. */
-    ce_navgrid *iso = ce_navgrid_create(6, 5, 1.0f);
-    CHECK(iso != NULL);
-    if (iso != NULL) {
-        for (int y = 0; y < 5; ++y)
-            CHECK(ce_navgrid_set_walkable(iso, 3, y, false));
-        CHECK(ce_navgrid_build_flow_field(iso, ce_navgrid_cell_to_world(iso, 4, 2)));
-        CHECK(ce_navgrid_flow_field_cells(iso) == 10);
-        CHECK(ce_navgrid_flow_cost(iso, 4, 2) == 0.0f);
-        CHECK(ce_navgrid_flow_cost(iso, 2, 2) < 0.0f);
-        CHECK(!ce_navgrid_flow_direction(iso, ce_navgrid_cell_to_world(iso, 2, 2), &dir));
-        CHECK(!ce_navgrid_flow_direction(iso, ce_navgrid_cell_to_world(iso, 3, 2), &dir));
-        CHECK(ce_navgrid_flow_field_cells(iso) == 10);
-        /* A goal just across the wall snaps to the nearest walkable cell. */
-        CHECK(!ce_navgrid_build_flow_field(iso, ce_navgrid_cell_to_world(iso, 3, 2)) ||
-              ce_navgrid_flow_field_cells(iso) == 15);
-        /* an isolated single-cell build is still valid */
-        ce_navgrid_clear(iso);
-        CHECK(ce_navgrid_build_flow_field(iso, ce_v2_make(100.0f, 100.0f)));
-        CHECK(ce_navgrid_flow_field_cells(iso) == 30);
-        CHECK(ce_navgrid_flow_cost(iso, 5, 4) == 0.0f);
-    }
-    ce_navgrid_destroy(iso);
-}
-
-
 static void test_cards(void)
 {
     ce_card_library *library = ce_card_library_create();
@@ -15322,416 +13914,1015 @@ static void test_savegame(void)
     system("rm -rf /tmp/opencode/ce_rc5_saves");
 }
 
-typedef struct sprite_event_log {
-    char names[16][CE_SPRITE_NAME_LENGTH];
-    int frames[16];
-    int count;
-} sprite_event_log;
-
-static void sprite_record_event(ce_sprite_player *player, const char *event, int clip_frame,
-                                void *user)
+static void test_hair_cpu(void)
 {
-    (void)player;
-    sprite_event_log *log = (sprite_event_log *)user;
-    if (log->count < 16) {
-        snprintf(log->names[log->count], CE_SPRITE_NAME_LENGTH, "%s", event);
-        log->frames[log->count] = clip_frame;
+    ce_hair_settings hair = ce_hair_default();
+    CHECK(hair.density > 0.0f);
+    CHECK(hair.length > 0.0f);
+    CHECK(hair.thickness > 0.0f);
+    CHECK(hair.taper >= 0.0f && hair.taper <= 1.0f);
+    CHECK(hair.clump >= 0.0f && hair.clump <= 1.0f);
+    CHECK(hair.clump_scale > 0.0f);
+    CHECK(hair.frizz >= 0.0f && hair.frizz <= 1.0f);
+    CHECK(hair.flow >= 0.0f && hair.flow <= 1.0f);
+    CHECK(hair.gravity >= 0.0f && hair.gravity <= 2.0f);
+    CHECK(hair.wind_strength >= 0.0f && hair.wind_strength <= 2.0f);
+    CHECK(hair.roughness > 0.0f && hair.roughness <= 1.0f);
+    CHECK(hair.segments >= 2 && hair.segments <= 12);
+    CHECK(hair.tint.a > 0.0f);
+    CHECK(nearly(hair.density, 420.0f, 1e-4f));
+    CHECK(nearly(hair.length, 0.18f, 1e-6f));
+    CHECK(hair.seed == 12345u);
+
+    ce_material material = ce_material_default();
+    CHECK(!material.hair_enabled);
+    CHECK(nearly(material.hair.density, hair.density, 0.0f));
+    CHECK(nearly(material.hair.length, hair.length, 0.0f));
+    CHECK(nearly(material.hair.thickness, hair.thickness, 0.0f));
+    CHECK(nearly(material.hair.tint.r, hair.tint.r, 0.0f));
+    CHECK(nearly(material.hair.tint.g, hair.tint.g, 0.0f));
+    CHECK(nearly(material.hair.tint.b, hair.tint.b, 0.0f));
+    CHECK(material.hair.segments == hair.segments);
+    CHECK(material.hair.seed == hair.seed);
+
+    ce_color coral = ce_color_make(0.95f, 0.36f, 0.28f, 1.0f);
+    ce_material tinted = ce_material_hair(coral);
+    CHECK(tinted.hair_enabled);
+    CHECK(nearly(tinted.hair.tint.r, coral.r, 1e-6f));
+    CHECK(nearly(tinted.hair.tint.g, coral.g, 1e-6f));
+    CHECK(nearly(tinted.hair.tint.b, coral.b, 1e-6f));
+    CHECK(nearly(tinted.hair.tint.a, coral.a, 1e-6f));
+    CHECK(nearly(tinted.hair.density, hair.density, 0.0f));
+    CHECK(tinted.hair.seed == hair.seed);
+
+    for (int k = (int)CE_HAIR_KERNEL_AUTO; k <= (int)CE_HAIR_KERNEL_PS5; ++k) {
+        const char *name = ce_hair_kernel_name((ce_hair_kernel)k);
+        CHECK(name != NULL && name[0] != '\0');
     }
-    log->count++;
+    CHECK(ce_hair_kernel_name((ce_hair_kernel)-1) != NULL);
+    CHECK(ce_hair_kernel_name((ce_hair_kernel)999) != NULL);
+    CHECK(ce_hair_detect_kernel("AMD Radeon RX 6700 XT", "AMD") ==
+          CE_HAIR_KERNEL_AMD_RX_6700_XT);
+    CHECK(ce_hair_detect_kernel("AMD Radeon RX 6600 XT", "AMD") ==
+          CE_HAIR_KERNEL_AMD_RX_6600_XT);
+    CHECK(ce_hair_detect_kernel("AMD Radeon RX 6600", "AMD") ==
+          CE_HAIR_KERNEL_AMD_RX_6600);
+    CHECK(ce_hair_detect_kernel("AMD Radeon RX 6500 XT", "AMD") ==
+          CE_HAIR_KERNEL_AMD_RX_6500_XT);
+    CHECK(ce_hair_detect_kernel("AMD Radeon Graphics (radeonsi, renoir, ACO, LLVM 17)",
+                                "AMD") == CE_HAIR_KERNEL_AMD_RX_VEGA_8);
+    CHECK(ce_hair_detect_kernel("AMD Radeon 680M", "AMD") ==
+          CE_HAIR_KERNEL_AMD_RADEON_680M);
+    CHECK(ce_hair_detect_kernel("AMD Radeon 760M", "AMD") ==
+          CE_HAIR_KERNEL_AMD_RADEON_760M);
+    CHECK(ce_hair_detect_kernel("AMD Radeon RX 7600", "AMD") == CE_HAIR_KERNEL_AMD_RDNA3);
+    CHECK(ce_hair_detect_kernel("AMD RDNA3", "AMD") == CE_HAIR_KERNEL_AMD_RDNA3);
+    CHECK(ce_hair_detect_kernel("NVIDIA GeForce GTX 1080 Ti/PCIe/SSE2", "NVIDIA") ==
+          CE_HAIR_KERNEL_NVIDIA_GTX_1080_TI);
+    CHECK(ce_hair_detect_kernel("NVIDIA GeForce GTX 1080/PCIe/SSE2", "NVIDIA") ==
+          CE_HAIR_KERNEL_NVIDIA_GTX_1080);
+    CHECK(ce_hair_detect_kernel("NVIDIA GeForce RTX 3050 Ti/PCIe/SSE2", "NVIDIA") ==
+          CE_HAIR_KERNEL_NVIDIA_RTX_3050_TI);
+    CHECK(ce_hair_detect_kernel("NVIDIA GeForce RTX 3050/PCIe/SSE2", "NVIDIA") ==
+          CE_HAIR_KERNEL_NVIDIA_RTX_3050);
+    CHECK(ce_hair_detect_kernel("NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2", "NVIDIA") ==
+          CE_HAIR_KERNEL_NVIDIA_RTX_3060_TI);
+    CHECK(ce_hair_detect_kernel("NVIDIA GeForce RTX 3060/PCIe/SSE2", "NVIDIA") ==
+          CE_HAIR_KERNEL_NVIDIA_RTX_3060);
+    CHECK(ce_hair_detect_kernel("NVIDIA GeForce RTX 3070/PCIe/SSE2", "NVIDIA") ==
+          CE_HAIR_KERNEL_NVIDIA_RTX_3070);
+    CHECK(ce_hair_detect_kernel("NVIDIA GeForce RTX 3080/PCIe/SSE2", "NVIDIA") ==
+          CE_HAIR_KERNEL_NVIDIA_RTX_3080_PLUS);
+    CHECK(ce_hair_detect_kernel("NVIDIA GeForce RTX 4070/PCIe/SSE2", "NVIDIA") ==
+          CE_HAIR_KERNEL_NVIDIA_RTX_3080_PLUS);
+    CHECK(ce_hair_detect_kernel("NVIDIA GeForce RTX 4060 Ti/PCIe/SSE2", "NVIDIA") ==
+          CE_HAIR_KERNEL_NVIDIA_RTX_4060_TI);
+    CHECK(ce_hair_detect_kernel("NVIDIA GeForce RTX 4090/PCIe/SSE2", "NVIDIA") ==
+          CE_HAIR_KERNEL_NVIDIA_RTX_4070_PLUS);
+    CHECK(ce_hair_detect_kernel("PS5", "Sony") == CE_HAIR_KERNEL_PS5);
+    CHECK(ce_hair_detect_kernel("Cyan Skillfish", "AMD") == CE_HAIR_KERNEL_PS5);
+    CHECK(ce_hair_detect_kernel("Intel(R) UHD Graphics 620", "Intel") ==
+          CE_HAIR_KERNEL_GENERIC);
+    CHECK(ce_hair_detect_kernel(NULL, NULL) == CE_HAIR_KERNEL_GENERIC);
+    CHECK(ce_hair_detect_kernel("", "") == CE_HAIR_KERNEL_GENERIC);
+    CHECK(ce_hair_detect_kernel("AMD Radeon RX 6700 XT", "AMD") != CE_HAIR_KERNEL_AUTO);
+    CHECK(ce_hair_detect_kernel("Intel(R) UHD Graphics 620", "Intel") !=
+          CE_HAIR_KERNEL_AUTO);
 }
 
-static void test_sprite_animation(void)
+static void test_voxel(void)
 {
-    CHECK(ce_sprite_sheet_create(0, 2) == NULL);
-    CHECK(ce_sprite_sheet_create(2, -1) == NULL);
-    ce_sprite_sheet *sheet = ce_sprite_sheet_create(2, 2);
-    CHECK(sheet != NULL);
-    CHECK(ce_sprite_sheet_columns(sheet) == 2);
-    CHECK(ce_sprite_sheet_rows(sheet) == 2);
-    CHECK(ce_sprite_sheet_frame_count(sheet) == 4);
-    float u0 = -1, v0 = -1, u1 = -1, v1 = -1;
-    CHECK(ce_sprite_sheet_frame_uv(sheet, 0, &u0, &v0, &u1, &v1));
-    CHECK(nearly(u0, 0.0f, 1e-6f) && nearly(v0, 0.0f, 1e-6f));
-    CHECK(nearly(u1, 0.5f, 1e-6f) && nearly(v1, 0.5f, 1e-6f));
-    CHECK(ce_sprite_sheet_frame_uv(sheet, 3, &u0, &v0, &u1, &v1));
-    CHECK(nearly(u0, 0.5f, 1e-6f) && nearly(v0, 0.5f, 1e-6f));
-    CHECK(nearly(u1, 1.0f, 1e-6f) && nearly(v1, 1.0f, 1e-6f));
-    CHECK(ce_sprite_sheet_frame_uv(sheet, 1, &u0, &v0, &u1, &v1));
-    CHECK(nearly(u0, 0.5f, 1e-6f) && nearly(v0, 0.0f, 1e-6f));
-    CHECK(!ce_sprite_sheet_frame_uv(sheet, 4, &u0, &v0, &u1, &v1));
-    CHECK(!ce_sprite_sheet_frame_uv(sheet, -1, &u0, &v0, &u1, &v1));
-    CHECK(!ce_sprite_sheet_frame_uv(NULL, 0, &u0, &v0, &u1, &v1));
+    ce_voxel_grid_desc defaults = ce_voxel_grid_desc_default();
+    CHECK(defaults.width == 16 && defaults.height == 16 && defaults.depth == 16);
+    CHECK(defaults.voxel_size == 1.0f);
+    CHECK(defaults.origin.x == 0.0f && defaults.origin.y == 0.0f &&
+          defaults.origin.z == 0.0f);
 
-    ce_sprite_clip_desc desc = ce_sprite_clip_desc_default();
-    CHECK(strcmp(desc.name, "clip") == 0 && desc.loop);
-    CHECK(desc.frame_count == 0 && desc.event_count == 0);
-    desc.frame_count = 0;
-    CHECK(ce_sprite_anim_create(sheet, &desc) == NULL);
-    desc.frame_count = CE_SPRITE_MAX_FRAMES + 1;
-    CHECK(ce_sprite_anim_create(sheet, &desc) == NULL);
-    desc.frame_count = 1;
-    desc.frames[0] = 4;
-    CHECK(ce_sprite_anim_create(sheet, &desc) == NULL);
-    CHECK(ce_sprite_anim_create(NULL, &desc) == NULL);
-    CHECK(ce_sprite_anim_create(sheet, NULL) == NULL);
+    CHECK(ce_voxel_grid_create(NULL) == NULL);
+    ce_voxel_grid_desc bad = defaults;
+    bad.width = 0;
+    CHECK(ce_voxel_grid_create(&bad) == NULL);
+    bad = defaults;
+    bad.height = -2;
+    CHECK(ce_voxel_grid_create(&bad) == NULL);
+    bad = defaults;
+    bad.voxel_size = 0.0f;
+    CHECK(ce_voxel_grid_create(&bad) == NULL);
+    bad = defaults;
+    bad.voxel_size = NAN;
+    CHECK(ce_voxel_grid_create(&bad) == NULL);
+    bad = defaults;
+    bad.origin.z = INFINITY;
+    CHECK(ce_voxel_grid_create(&bad) == NULL);
+    bad = defaults;
+    bad.width = CE_VOXEL_MAX_DIM + 1;
+    CHECK(ce_voxel_grid_create(&bad) == NULL);
+    bad = defaults;
+    bad.width = CE_VOXEL_MAX_DIM;
+    bad.height = CE_VOXEL_MAX_DIM;
+    bad.depth = CE_VOXEL_MAX_DIM;
+    CHECK(ce_voxel_grid_create(&bad) == NULL);
 
-    ce_sprite_clip_desc loop_desc = ce_sprite_clip_desc_default();
-    memcpy(loop_desc.name, "walk_cycle_with_a_very_long_name", 32);
-    loop_desc.name[CE_SPRITE_NAME_LENGTH - 1] = '\0';
-    loop_desc.frame_count = 3;
-    loop_desc.frames[0] = 0;
-    loop_desc.frames[1] = 1;
-    loop_desc.frames[2] = 2;
-    loop_desc.durations[0] = 0.5f;
-    loop_desc.durations[1] = 0.25f;
-    loop_desc.durations[2] = 0.25f;
-    loop_desc.loop = true;
-    loop_desc.event_count = 4;
-    snprintf(loop_desc.events[0].name, sizeof(loop_desc.events[0].name), "zero");
-    loop_desc.events[0].clip_frame = 0;
-    snprintf(loop_desc.events[1].name, sizeof(loop_desc.events[1].name), "bad");
-    loop_desc.events[1].clip_frame = 7;
-    snprintf(loop_desc.events[2].name, sizeof(loop_desc.events[2].name), "one");
-    loop_desc.events[2].clip_frame = 1;
-    snprintf(loop_desc.events[3].name, sizeof(loop_desc.events[3].name), "two");
-    loop_desc.events[3].clip_frame = 2;
-    ce_sprite_anim *loop_anim = ce_sprite_anim_create(sheet, &loop_desc);
-    CHECK(loop_anim != NULL);
-    CHECK(strlen(ce_sprite_anim_name(loop_anim)) == CE_SPRITE_NAME_LENGTH - 1);
-    CHECK(ce_sprite_anim_frame_count(loop_anim) == 3);
-    CHECK(nearly(ce_sprite_anim_duration(loop_anim), 1.0f, 1e-6f));
-    CHECK(ce_sprite_anim_loops(loop_anim));
-    CHECK(ce_sprite_anim_event_count(loop_anim) == 3);
-    ce_sprite_event event;
-    CHECK(ce_sprite_anim_event_at(loop_anim, 0, &event));
-    CHECK(strcmp(event.name, "zero") == 0 && event.clip_frame == 0);
-    CHECK(ce_sprite_anim_event_at(loop_anim, 1, &event));
-    CHECK(strcmp(event.name, "one") == 0 && event.clip_frame == 1);
-    CHECK(ce_sprite_anim_event_at(loop_anim, 2, &event));
-    CHECK(strcmp(event.name, "two") == 0 && event.clip_frame == 2);
-    CHECK(!ce_sprite_anim_event_at(loop_anim, 3, &event));
-    CHECK(!ce_sprite_anim_event_at(loop_anim, -1, &event));
+    /* Null-object safety. */
+    CHECK(ce_voxel_width(NULL) == 0 && ce_voxel_height(NULL) == 0 &&
+          ce_voxel_depth(NULL) == 0);
+    CHECK(ce_voxel_voxel_size(NULL) == 0.0f);
+    ce_v3 null_origin = ce_voxel_origin(NULL);
+    CHECK(null_origin.x == 0.0f && null_origin.y == 0.0f && null_origin.z == 0.0f);
+    ce_aabb null_bounds = ce_voxel_bounds(NULL);
+    CHECK(null_bounds.min.x == 0.0f && null_bounds.max.y == 0.0f);
+    CHECK(!ce_voxel_in_bounds(NULL, 0, 0, 0));
+    CHECK(ce_voxel_get(NULL, 0, 0, 0) == CE_VOXEL_EMPTY);
+    CHECK(!ce_voxel_set(NULL, 0, 0, 0, 1));
+    CHECK(!ce_voxel_is_solid(NULL, 0, 0, 0));
+    CHECK(!ce_voxel_world_to_cell(NULL, ce_v3_make(0, 0, 0), NULL, NULL, NULL));
+    CHECK(!ce_voxel_is_solid_at(NULL, ce_v3_make(0, 0, 0)));
+    CHECK(ce_voxel_fill(NULL, 1) == 0);
+    CHECK(ce_voxel_fill_box(NULL, 0, 0, 0, 1, 1, 1, 1) == 0);
+    CHECK(ce_voxel_fill_sphere(NULL, ce_v3_make(0, 0, 0), 2.0f, 1) == 0);
+    CHECK(ce_voxel_fill_terrain(NULL, 1u, 1, 1, 1.0f, 1) == 0);
+    ce_voxel_hit null_hit;
+    memset(&null_hit, 0, sizeof(null_hit));
+    CHECK(!ce_voxel_raycast(NULL, ce_v3_make(0, 0, 0), ce_v3_make(1, 0, 0), 10.0f,
+                            &null_hit));
+    ce_voxel_mesh null_mesh;
+    memset(&null_mesh, 0, sizeof(null_mesh));
+    CHECK(!ce_voxel_extract_mesh(NULL, &null_mesh));
+    ce_voxel_mesh_free(NULL);
+    CHECK(!ce_voxel_aabb_overlaps_solid(NULL, ce_v3_make(0, 0, 0),
+                                        ce_v3_make(1, 1, 1)));
+    bool hx = true, hy = true, hz = true;
+    ce_v3 unchanged = ce_voxel_move_aabb(NULL, ce_v3_make(1, 2, 3), ce_v3_make(1, 1, 1),
+                                         ce_v3_make(4, 5, 6), &hx, &hy, &hz);
+    CHECK(unchanged.x == 1.0f && unchanged.y == 2.0f && unchanged.z == 3.0f);
+    CHECK(!hx && !hy && !hz);
 
-    /* Non-positive and non-finite durations fall back to 0.1 s. */
-    ce_sprite_clip_desc bad_durations = ce_sprite_clip_desc_default();
-    bad_durations.frame_count = 3;
-    bad_durations.frames[0] = 0;
-    bad_durations.frames[1] = 1;
-    bad_durations.frames[2] = 2;
-    bad_durations.durations[0] = 0.0f;
-    bad_durations.durations[1] = -2.0f;
-    bad_durations.durations[2] = NAN;
-    ce_sprite_anim *fallback = ce_sprite_anim_create(sheet, &bad_durations);
-    CHECK(fallback != NULL);
-    CHECK(nearly(ce_sprite_anim_duration(fallback), 0.3f, 1e-5f));
-    ce_sprite_anim_destroy(fallback);
-
-    ce_sprite_clip_desc once_desc = ce_sprite_clip_desc_default();
-    snprintf(once_desc.name, sizeof(once_desc.name), "attack");
-    once_desc.frame_count = 2;
-    once_desc.frames[0] = 3;
-    once_desc.frames[1] = 2;
-    once_desc.durations[0] = 0.5f;
-    once_desc.durations[1] = 0.25f;
-    once_desc.loop = false;
-    once_desc.event_count = 1;
-    snprintf(once_desc.events[0].name, sizeof(once_desc.events[0].name), "hit");
-    once_desc.events[0].clip_frame = 1;
-    ce_sprite_anim *once_anim = ce_sprite_anim_create(sheet, &once_desc);
-    CHECK(once_anim != NULL);
-    CHECK(!ce_sprite_anim_loops(once_anim));
-    CHECK(nearly(ce_sprite_anim_duration(once_anim), 0.75f, 1e-6f));
-
-    ce_sprite_player *player = ce_sprite_player_create(loop_anim);
-    CHECK(player != NULL);
-    CHECK(!ce_sprite_player_playing(player));
-    CHECK(!ce_sprite_player_finished(player));
-    CHECK(ce_sprite_player_clip_frame(player) == 0);
-    CHECK(ce_sprite_player_frame(player) == 0);
-    CHECK(ce_sprite_player_time(player) == 0.0f);
-    CHECK(nearly(ce_sprite_player_speed(player), 1.0f, 1e-6f));
-    CHECK(nearly(ce_sprite_player_duration(player), 1.0f, 1e-6f));
-    CHECK(ce_sprite_player_uv(player, &u0, &v0, &u1, &v1));
-    CHECK(nearly(u0, 0.0f, 1e-6f) && nearly(v1, 0.5f, 1e-6f));
-    CHECK(ce_sprite_player_update(player, 1.0f, NULL, NULL) == 0);
-    CHECK(ce_sprite_player_time(player) == 0.0f);
-    CHECK(!ce_sprite_player_set_anim(player, NULL));
-    CHECK(ce_sprite_player_set_anim(player, once_anim));
-    CHECK(ce_sprite_player_frame(player) == 3);
-
-    sprite_event_log log;
-    memset(&log, 0, sizeof(log));
-    ce_sprite_player_play(player);
-    CHECK(ce_sprite_player_playing(player));
-    CHECK(ce_sprite_player_update(player, 0.25f, sprite_record_event, &log) == 0);
-    CHECK(log.count == 0);
-    CHECK(ce_sprite_player_update(player, 0.25f, sprite_record_event, &log) == 1);
-    CHECK(log.count == 1 && strcmp(log.names[0], "hit") == 0 && log.frames[0] == 1);
-    CHECK(ce_sprite_player_clip_frame(player) == 1);
-    CHECK(ce_sprite_player_frame(player) == 2);
-    CHECK(ce_sprite_player_update(player, 0.25f, sprite_record_event, &log) == 0);
-    CHECK(ce_sprite_player_finished(player));
-    CHECK(!ce_sprite_player_playing(player));
-    CHECK(ce_sprite_player_clip_frame(player) == 1);
-    CHECK(nearly(ce_sprite_player_time(player), 0.75f, 1e-6f));
-    CHECK(ce_sprite_player_update(player, 1.0f, sprite_record_event, &log) == 0);
-    CHECK(log.count == 1);
-    ce_sprite_player_resume(player);
-    CHECK(!ce_sprite_player_playing(player));
-
-    ce_sprite_player_play(player);
-    CHECK(!ce_sprite_player_finished(player));
-    CHECK(ce_sprite_player_clip_frame(player) == 0);
-    memset(&log, 0, sizeof(log));
-    CHECK(ce_sprite_player_update(player, 0.75f, sprite_record_event, &log) == 1);
-    CHECK(log.count == 1 && strcmp(log.names[0], "hit") == 0);
-    CHECK(ce_sprite_player_finished(player));
-    ce_sprite_player_stop(player);
-    CHECK(!ce_sprite_player_finished(player) && !ce_sprite_player_playing(player));
-    CHECK(ce_sprite_player_clip_frame(player) == 0 && ce_sprite_player_time(player) == 0.0f);
-
-    CHECK(ce_sprite_player_set_anim(player, loop_anim));
-    memset(&log, 0, sizeof(log));
-    ce_sprite_player_play(player);
-    CHECK(ce_sprite_player_update(player, 0.5f, sprite_record_event, &log) == 1);
-    CHECK(log.count == 1 && strcmp(log.names[0], "one") == 0);
-    CHECK(ce_sprite_player_update(player, 0.25f, sprite_record_event, &log) == 1);
-    CHECK(log.count == 2 && strcmp(log.names[1], "two") == 0);
-    CHECK(ce_sprite_player_update(player, 0.25f, sprite_record_event, &log) == 1);
-    CHECK(log.count == 3 && strcmp(log.names[2], "zero") == 0);
-    CHECK(ce_sprite_player_clip_frame(player) == 0);
-    CHECK(nearly(ce_sprite_player_time(player), 0.0f, 1e-6f));
-    CHECK(ce_sprite_player_update(player, 0.1f, NULL, NULL) == 0);
-
-    /* Pause and resume keep position; speed scales dt. */
-    ce_sprite_player_pause(player);
-    CHECK(!ce_sprite_player_playing(player));
-    CHECK(ce_sprite_player_update(player, 0.5f, NULL, NULL) == 0);
-    CHECK(nearly(ce_sprite_player_time(player), 0.1f, 1e-6f));
-    ce_sprite_player_resume(player);
-    CHECK(ce_sprite_player_playing(player));
-    ce_sprite_player_set_speed(player, 2.0f);
-    CHECK(nearly(ce_sprite_player_speed(player), 2.0f, 1e-6f));
-    CHECK(ce_sprite_player_update(player, 0.2f, NULL, NULL) == 1);
-    CHECK(ce_sprite_player_clip_frame(player) == 1);
-    CHECK(nearly(ce_sprite_player_time(player), 0.5f, 1e-6f));
-    ce_sprite_player_set_speed(player, -3.0f);
-    CHECK(ce_sprite_player_speed(player) == 0.0f);
-    CHECK(ce_sprite_player_update(player, 1.0f, NULL, NULL) == 0);
-    ce_sprite_player_set_speed(player, NAN);
-    CHECK(ce_sprite_player_speed(player) == 0.0f);
-    ce_sprite_player_set_speed(player, 1.0f);
-    CHECK(ce_sprite_player_update(player, -1.0f, NULL, NULL) == 0);
-    CHECK(ce_sprite_player_update(player, NAN, NULL, NULL) == 0);
-
-    /* Seeking does not fire events and handles looping and clamping. */
-    CHECK(ce_sprite_player_seek(player, 0.6f));
-    CHECK(ce_sprite_player_clip_frame(player) == 1);
-    CHECK(!ce_sprite_player_finished(player));
-    memset(&log, 0, sizeof(log));
-    CHECK(ce_sprite_player_update(player, 0.15f, sprite_record_event, &log) == 1);
-    CHECK(log.count == 1 && strcmp(log.names[0], "two") == 0);
-    CHECK(ce_sprite_player_clip_frame(player) == 2);
-    CHECK(ce_sprite_player_seek(player, 1.0f));
-    CHECK(ce_sprite_player_clip_frame(player) == 2);
-    CHECK(!ce_sprite_player_finished(player));
-    memset(&log, 0, sizeof(log));
-    CHECK(ce_sprite_player_update(player, 0.01f, sprite_record_event, &log) == 1);
-    CHECK(log.count == 1 && strcmp(log.names[0], "zero") == 0);
-    CHECK(ce_sprite_player_clip_frame(player) == 0);
-    CHECK(!ce_sprite_player_seek(player, -0.1f));
-    CHECK(!ce_sprite_player_seek(player, NAN));
-    CHECK(ce_sprite_player_seek(player, 10.0f));
-    CHECK(nearly(ce_sprite_player_time(player), 1.0f, 1e-6f));
-
-    /* A single large update fires every event in order across multiple loops. */
-    ce_sprite_player_play(player);
-    memset(&log, 0, sizeof(log));
-    CHECK(ce_sprite_player_update(player, 2.65f, sprite_record_event, &log) == 7);
-    CHECK(log.count == 7);
-    const char *expected[7] = {"one", "two", "zero", "one", "two", "zero", "one"};
-    for (int i = 0; i < 7; ++i)
-        CHECK(strcmp(log.names[i], expected[i]) == 0);
-    CHECK(ce_sprite_player_clip_frame(player) == 1);
-    CHECK(nearly(ce_sprite_player_time(player), 0.65f, 1e-5f));
-    CHECK(ce_sprite_player_playing(player));
-
-    /* One-shot seek to the end marks finished and stops playback. */
-    CHECK(ce_sprite_player_set_anim(player, once_anim));
-    CHECK(ce_sprite_player_seek(player, 0.75f));
-    CHECK(ce_sprite_player_finished(player));
-    CHECK(!ce_sprite_player_playing(player));
-    CHECK(ce_sprite_player_clip_frame(player) == 1);
-    ce_sprite_player_play(player);
-    CHECK(!ce_sprite_player_finished(player));
-    CHECK(ce_sprite_player_playing(player));
-    CHECK(ce_sprite_player_update(player, 0.9f, NULL, NULL) == 1);
-    CHECK(ce_sprite_player_finished(player));
-    CHECK(!ce_sprite_player_playing(player));
-
-    /* A null-anim player is inert. */
-    ce_sprite_player *empty_player = ce_sprite_player_create(NULL);
-    CHECK(empty_player != NULL);
-    CHECK(ce_sprite_player_frame(empty_player) == -1);
-    CHECK(ce_sprite_player_clip_frame(empty_player) == -1);
-    CHECK(!ce_sprite_player_uv(empty_player, &u0, &v0, &u1, &v1));
-    CHECK(ce_sprite_player_update(empty_player, 0.5f, NULL, NULL) == 0);
-    ce_sprite_player_play(empty_player);
-    CHECK(!ce_sprite_player_playing(empty_player));
-    ce_sprite_player_destroy(empty_player);
-    ce_sprite_player_destroy(player);
-    ce_sprite_player_destroy(NULL);
-    ce_sprite_anim_destroy(once_anim);
-    ce_sprite_anim_destroy(loop_anim);
-    ce_sprite_anim_destroy(NULL);
-    ce_sprite_sheet_destroy(sheet);
-    ce_sprite_sheet_destroy(NULL);
-}
-
-static void test_spatial2d(void)
-{
-    CHECK(ce_spatial2d_create(0, 0, 0, 10, 1) == NULL);
-    CHECK(ce_spatial2d_create(0, 0, 10, 10, 0) == NULL);
-    CHECK(ce_spatial2d_create(NAN, 0, 10, 10, 1) == NULL);
-    CHECK(ce_spatial2d_create(0, 0, 100, 10, 0.5f) == NULL); /* 200 columns */
-    CHECK(ce_spatial2d_create(0, 0, 10, 10, 0.05f) == NULL); /* 200x200 cells */
-    ce_spatial2d *grid = ce_spatial2d_create(0, 0, 10, 10, 1.0f);
+    ce_voxel_grid_desc desc = defaults;
+    desc.width = 4;
+    desc.height = 3;
+    desc.depth = 5;
+    desc.voxel_size = 2.0f;
+    desc.origin = ce_v3_make(-1.0f, 0.5f, 2.0f);
+    ce_voxel_grid *grid = ce_voxel_grid_create(&desc);
     CHECK(grid != NULL);
-    CHECK(ce_spatial2d_count(grid) == 0);
-    ce_v2 min = ce_v2_make(1, 1), max = ce_v2_make(2, 2);
-    CHECK(!ce_spatial2d_upsert(grid, 1, ce_v2_make(2, 1), ce_v2_make(1, 2)));
-    CHECK(!ce_spatial2d_upsert(grid, 1, ce_v2_make(NAN, 1), ce_v2_make(1, 2)));
-    CHECK(!ce_spatial2d_upsert(NULL, 1, min, max));
-    CHECK(!ce_spatial2d_upsert(grid, 1, min, ce_v2_make(INFINITY, 2)));
-    CHECK(!ce_spatial2d_has(grid, 1));
-    CHECK(!ce_spatial2d_has(NULL, 1));
-    CHECK(ce_spatial2d_count(NULL) == 0);
+    if (grid == NULL)
+        return;
+    CHECK(ce_voxel_width(grid) == 4 && ce_voxel_height(grid) == 3 &&
+          ce_voxel_depth(grid) == 5);
+    CHECK(ce_voxel_voxel_size(grid) == 2.0f);
+    ce_v3 origin = ce_voxel_origin(grid);
+    CHECK(origin.x == -1.0f && origin.y == 0.5f && origin.z == 2.0f);
+    ce_aabb bounds = ce_voxel_bounds(grid);
+    CHECK(nearly(bounds.min.x, -1.0f, 1e-6f) && nearly(bounds.min.y, 0.5f, 1e-6f));
+    CHECK(nearly(bounds.max.x, 7.0f, 1e-6f) && nearly(bounds.max.y, 6.5f, 1e-6f));
+    CHECK(nearly(bounds.max.z, 12.0f, 1e-6f));
 
-    CHECK(ce_spatial2d_upsert(grid, 5, ce_v2_make(1, 1), ce_v2_make(2, 2)));
-    CHECK(ce_spatial2d_upsert(grid, 2, ce_v2_make(4.5f, 4.5f), ce_v2_make(7, 7)));
-    CHECK(ce_spatial2d_upsert(grid, 9, ce_v2_make(8, 8), ce_v2_make(8, 8)));
-    CHECK(ce_spatial2d_upsert(grid, -3, ce_v2_make(0, 0), ce_v2_make(0.5f, 0.5f)));
-    CHECK(ce_spatial2d_upsert(grid, 7, ce_v2_make(-5, -5), ce_v2_make(0.5f, 0.5f)));
-    CHECK(ce_spatial2d_upsert(grid, 42, ce_v2_make(0, 0), ce_v2_make(5, 5)));
-    CHECK(ce_spatial2d_count(grid) == 6);
-    CHECK(ce_spatial2d_has(grid, 5));
-    CHECK(ce_spatial2d_has(grid, -3));
-    CHECK(!ce_spatial2d_has(grid, 99));
+    CHECK(ce_voxel_in_bounds(grid, 0, 0, 0));
+    CHECK(ce_voxel_in_bounds(grid, 3, 2, 4));
+    CHECK(!ce_voxel_in_bounds(grid, 4, 0, 0));
+    CHECK(!ce_voxel_in_bounds(grid, 0, -1, 0));
+    CHECK(!ce_voxel_set(grid, 4, 0, 0, 1));
+    CHECK(ce_voxel_get(grid, 0, 0, 0) == CE_VOXEL_EMPTY);
+    CHECK(ce_voxel_set(grid, 3, 2, 4, 65535u));
+    CHECK(ce_voxel_get(grid, 3, 2, 4) == 65535u);
+    CHECK(ce_voxel_is_solid(grid, 3, 2, 4));
+    CHECK(ce_voxel_get(grid, 4, 2, 4) == CE_VOXEL_EMPTY);
+    CHECK(ce_voxel_set(grid, 1, 1, 2, 9));
+    CHECK(ce_voxel_get(grid, 1, 1, 2) == 9);
 
-    int ids[16];
-    int count = ce_spatial2d_query_point(grid, ce_v2_make(1.5f, 1.5f), ids, 16);
-    CHECK(count == 2);
-    CHECK(ids[0] == 5 && ids[1] == 42);
-    count = ce_spatial2d_query_point(grid, ce_v2_make(0.2f, 0.2f), ids, 16);
-    CHECK(count == 3);
-    CHECK(ids[0] == -3 && ids[1] == 7 && ids[2] == 42);
-    count = ce_spatial2d_query_point(grid, ce_v2_make(5, 5), ids, 16);
-    CHECK(count == 2);
-    CHECK(ids[0] == 2 && ids[1] == 42);
-    count = ce_spatial2d_query_point(grid, ce_v2_make(7, 7), ids, 16);
-    CHECK(count == 1 && ids[0] == 2);
-    CHECK(ce_spatial2d_query_point(grid, ce_v2_make(9, 9), ids, 16) == 0);
-    CHECK(ce_spatial2d_query_point(grid, ce_v2_make(3, 3), ids, 16) == 1);
-    CHECK(ce_spatial2d_query_point(grid, ce_v2_make(11, 11), ids, 16) == 0);
-    /* Duplicate-free results even though id 42 spans many cells. */
-    count = ce_spatial2d_query_box(grid, ce_v2_make(-4, -4), ce_v2_make(6, 6), ids, 16);
-    CHECK(count == 5);
-    CHECK(ids[0] == -3 && ids[1] == 2 && ids[2] == 5 && ids[3] == 7 && ids[4] == 42);
+    ce_v3 cell_min = ce_voxel_cell_min(grid, 1, 1, 2);
+    CHECK(nearly(cell_min.x, 1.0f, 1e-6f) && nearly(cell_min.y, 2.5f, 1e-6f) &&
+          nearly(cell_min.z, 6.0f, 1e-6f));
+    ce_v3 cell_center = ce_voxel_cell_center(grid, 1, 1, 2);
+    CHECK(nearly(cell_center.x, 2.0f, 1e-6f) && nearly(cell_center.y, 3.5f, 1e-6f) &&
+          nearly(cell_center.z, 7.0f, 1e-6f));
+    int cx = -1, cy = -1, cz = -1;
+    CHECK(ce_voxel_world_to_cell(grid, cell_center, &cx, &cy, &cz));
+    CHECK(cx == 1 && cy == 1 && cz == 2);
+    CHECK(ce_voxel_world_to_cell(grid, ce_v3_make(-1.0f, 0.5f, 2.0f), &cx, &cy, &cz));
+    CHECK(cx == 0 && cy == 0 && cz == 0);
+    CHECK(!ce_voxel_world_to_cell(grid, ce_v3_make(7.0f, 0.5f, 2.0f), &cx, &cy, &cz));
+    CHECK(!ce_voxel_world_to_cell(grid, ce_v3_make(NAN, 0.5f, 2.0f), &cx, &cy, &cz));
+    CHECK(ce_voxel_is_solid_at(grid, cell_center));
+    CHECK(!ce_voxel_is_solid_at(grid, ce_v3_make(100.0f, 100.0f, 100.0f)));
 
-    count = ce_spatial2d_query_box(grid, ce_v2_make(2, 2), ce_v2_make(4.5f, 4.5f), ids, 16);
-    CHECK(count == 3);
-    CHECK(ids[0] == 2 && ids[1] == 5 && ids[2] == 42);
-    count = ce_spatial2d_query_box(grid, ce_v2_make(9.25f, 9.25f), ce_v2_make(9.5f, 9.5f), ids,
-                                   16);
-    CHECK(count == 0);
-    CHECK(ce_spatial2d_query_box(grid, ce_v2_make(3, 3), ce_v2_make(3.5f, 3.5f), ids, 16) == 1);
-    CHECK(ids[0] == 42);
-    CHECK(ce_spatial2d_query_box(grid, ce_v2_make(2, 2), ce_v2_make(4.5f, 4.5f), ids, 1) == 1);
-    CHECK(ids[0] == 2);
+    CHECK(ce_voxel_fill(grid, CE_VOXEL_EMPTY) == 60);
+    CHECK(ce_voxel_get(grid, 3, 2, 4) == CE_VOXEL_EMPTY);
+    CHECK(ce_voxel_fill_box(grid, -1, -1, -1, 3, 3, 3, 7) == 8);
+    CHECK(ce_voxel_get(grid, 0, 0, 0) == 7);
+    CHECK(ce_voxel_get(grid, 1, 1, 1) == 7);
+    CHECK(ce_voxel_get(grid, 2, 1, 1) == CE_VOXEL_EMPTY);
+    CHECK(ce_voxel_fill_box(grid, 0, 0, 0, 0, 2, 2, 1) == 0);
+    CHECK(ce_voxel_fill(grid, CE_VOXEL_EMPTY) == 60);
+    CHECK(ce_voxel_fill_box(grid, 0, 0, 0, 4, 3, 5, 3) == 60);
+    CHECK(ce_voxel_fill_box(grid, 0, 0, 0, 4, 3, 5, 0) == 60);
+    CHECK(ce_voxel_get(grid, 2, 1, 2) == CE_VOXEL_EMPTY);
 
-    count = ce_spatial2d_query_circle(grid, ce_v2_make(1.5f, 1.5f), 0.8f, ids, 16);
-    CHECK(count == 2);
-    CHECK(ids[0] == 5 && ids[1] == 42);
-    count = ce_spatial2d_query_circle(grid, ce_v2_make(3.5f, 3.5f), 1.0f, ids, 16);
-    CHECK(count == 1 && ids[0] == 42);
-    count = ce_spatial2d_query_circle(grid, ce_v2_make(3.5f, 3.5f), 1.5f, ids, 16);
-    CHECK(count == 2 && ids[0] == 2 && ids[1] == 42);
-    count = ce_spatial2d_query_circle(grid, ce_v2_make(2, 2), 0.0f, ids, 16);
-    CHECK(count == 2 && ids[0] == 5 && ids[1] == 42);
-    count = ce_spatial2d_query_circle(grid, ce_v2_make(0, 0), 0.6f, ids, 16);
-    CHECK(count == 3 && ids[0] == -3 && ids[1] == 7 && ids[2] == 42);
+    ce_v3 sphere_center = ce_voxel_cell_center(grid, 2, 1, 2);
+    CHECK(ce_voxel_fill_sphere(grid, sphere_center, 1.1f, 4) == 1);
+    CHECK(ce_voxel_get(grid, 2, 1, 2) == 4);
+    CHECK(ce_voxel_is_solid_at(grid, sphere_center));
+    CHECK(ce_voxel_fill(grid, CE_VOXEL_EMPTY) == 60);
+    CHECK(ce_voxel_fill_sphere(grid, sphere_center, 2.1f, 4) == 7);
+    CHECK(ce_voxel_get(grid, 2, 1, 2) == 4);
+    CHECK(ce_voxel_get(grid, 1, 1, 2) == 4);
+    CHECK(ce_voxel_get(grid, 0, 1, 2) == CE_VOXEL_EMPTY);
+    CHECK(ce_voxel_fill_sphere(grid, sphere_center, 2.1f, 0) == 7);
+    CHECK(!ce_voxel_is_solid(grid, 2, 1, 2));
+    CHECK(ce_voxel_fill_sphere(grid, sphere_center, 0.0f, 4) == 0);
+    CHECK(ce_voxel_fill_sphere(grid, ce_v3_make(NAN, 0, 0), 1.0f, 4) == 0);
+    ce_voxel_grid_destroy(grid);
 
-    /* Invalid query arguments. */
-    CHECK(ce_spatial2d_query_point(NULL, ce_v2_make(0, 0), ids, 4) == -1);
-    CHECK(ce_spatial2d_query_point(grid, ce_v2_make(NAN, 0), ids, 4) == -1);
-    CHECK(ce_spatial2d_query_point(grid, ce_v2_make(0, 0), NULL, 4) == -1);
-    CHECK(ce_spatial2d_query_point(grid, ce_v2_make(0, 0), ids, -1) == -1);
-    CHECK(ce_spatial2d_query_point(grid, ce_v2_make(0, 0), NULL, 0) == 0);
-    CHECK(ce_spatial2d_query_box(grid, ce_v2_make(2, 2), ce_v2_make(1, 1), ids, 4) == -1);
-    CHECK(ce_spatial2d_query_box(grid, ce_v2_make(0, 0), ce_v2_make(INFINITY, 1), ids, 4) == -1);
-    CHECK(ce_spatial2d_query_box(grid, ce_v2_make(0, 0), ce_v2_make(1, 1), NULL, 1) == -1);
-    CHECK(ce_spatial2d_query_box(grid, ce_v2_make(0, 0), ce_v2_make(1, 1), NULL, 0) == 0);
-    CHECK(ce_spatial2d_query_circle(grid, ce_v2_make(0, 0), -1.0f, ids, 4) == -1);
-    CHECK(ce_spatial2d_query_circle(grid, ce_v2_make(0, 0), NAN, ids, 4) == -1);
-    CHECK(ce_spatial2d_query_circle(grid, ce_v2_make(0, 0), 1.0f, NULL, 4) == -1);
-    CHECK(ce_spatial2d_query_circle(grid, ce_v2_make(0, 0), 1.0f, NULL, 0) == 0);
-
-    /* Updating an existing id moves its cells without changing the count. */
-    CHECK(ce_spatial2d_upsert(grid, 5, ce_v2_make(9, 9), ce_v2_make(9.5f, 9.5f)));
-    CHECK(ce_spatial2d_count(grid) == 6);
-    CHECK(ce_spatial2d_query_point(grid, ce_v2_make(1.5f, 1.5f), ids, 16) == 1);
-    CHECK(ids[0] == 42);
-    count = ce_spatial2d_query_point(grid, ce_v2_make(9.25f, 9.25f), ids, 16);
-    CHECK(count == 1 && ids[0] == 5);
-    CHECK(ce_spatial2d_remove(grid, 5));
-    CHECK(!ce_spatial2d_remove(grid, 5));
-    CHECK(!ce_spatial2d_remove(NULL, 5));
-    CHECK(ce_spatial2d_count(grid) == 5);
-    CHECK(!ce_spatial2d_has(grid, 5));
-    CHECK(ce_spatial2d_query_point(grid, ce_v2_make(9.25f, 9.25f), ids, 16) == 0);
-    CHECK(ce_spatial2d_upsert(grid, 5, ce_v2_make(3, 3), ce_v2_make(3.5f, 3.5f)));
-    CHECK(ce_spatial2d_count(grid) == 6);
-    CHECK(ce_spatial2d_query_point(grid, ce_v2_make(3.25f, 3.25f), ids, 16) == 2);
-
-    ce_spatial2d_clear(grid);
-    CHECK(ce_spatial2d_count(grid) == 0);
-    CHECK(ce_spatial2d_query_point(grid, ce_v2_make(3, 3), ids, 16) == 0);
-    CHECK(ce_spatial2d_upsert(grid, 1, ce_v2_make(0, 0), ce_v2_make(9, 9)));
-    CHECK(ce_spatial2d_count(grid) == 1);
-    ce_spatial2d_destroy(grid);
-    ce_spatial2d_destroy(NULL);
-
-    /* Capacity and boundary folding. */
-    ce_spatial2d *small = ce_spatial2d_create(-5, -5, 10, 10, 2.0f);
-    CHECK(small != NULL);
-    CHECK(ce_spatial2d_upsert(small, 3, ce_v2_make(4, 4), ce_v2_make(20, 20)));
-    CHECK(ce_spatial2d_query_point(small, ce_v2_make(4.5f, 4.5f), ids, 8) == 1);
-    CHECK(ids[0] == 3);
-    CHECK(ce_spatial2d_query_box(small, ce_v2_make(4.5f, 4.5f), ce_v2_make(6, 6), ids, 8) == 1);
-    CHECK(ce_spatial2d_query_circle(small, ce_v2_make(4.5f, 4.5f), 0.1f, ids, 8) == 1);
-    CHECK(ce_spatial2d_upsert(small, 4, ce_v2_make(-12, -12), ce_v2_make(-9, -9)));
-    CHECK(ce_spatial2d_query_point(small, ce_v2_make(-10, -10), ids, 8) == 1);
-    CHECK(ids[0] == 4);
-    ce_spatial2d_destroy(small);
-
-    ce_spatial2d *full = ce_spatial2d_create(0, 0, 100, 100, 100.0f);
-    CHECK(full != NULL);
-    if (full != NULL) {
-        for (int i = 0; i < CE_SPATIAL2D_MAX_ITEMS; ++i)
-            CHECK(ce_spatial2d_upsert(full, i, ce_v2_make((float)(i % 100), 0),
-                                      ce_v2_make((float)(i % 100), 0)));
-        CHECK(ce_spatial2d_count(full) == CE_SPATIAL2D_MAX_ITEMS);
-        CHECK(!ce_spatial2d_upsert(full, 99999, ce_v2_make(1, 1), ce_v2_make(1, 1)));
-        CHECK(ce_spatial2d_upsert(full, 0, ce_v2_make(1, 1), ce_v2_make(1, 1)));
-        CHECK(ce_spatial2d_count(full) == CE_SPATIAL2D_MAX_ITEMS);
-        CHECK(ce_spatial2d_remove(full, 0));
-        CHECK(!ce_spatial2d_has(full, 0));
-        CHECK(ce_spatial2d_upsert(full, 99999, ce_v2_make(1, 1), ce_v2_make(1, 1)));
-        CHECK(ce_spatial2d_count(full) == CE_SPATIAL2D_MAX_ITEMS);
+    /* Terrain fill is deterministic and column-solid from the floor up. */
+    ce_voxel_grid_desc terrain_desc = defaults;
+    terrain_desc.width = 16;
+    terrain_desc.height = 8;
+    terrain_desc.depth = 16;
+    ce_voxel_grid *terrain = ce_voxel_grid_create(&terrain_desc);
+    CHECK(terrain != NULL);
+    if (terrain != NULL) {
+        CHECK(ce_voxel_fill_terrain(terrain, 17u, 1, 2, 0.2f, 0) == 0);
+        int placed = ce_voxel_fill_terrain(terrain, 17u, 1, 2, 0.2f, 5);
+        CHECK(placed > 0);
+        bool column_ok = true;
+        bool found_tall = false;
+        int counted = 0;
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 16; ++x) {
+                bool saw_air = false;
+                int top = 0;
+                for (int y = 0; y < 8; ++y) {
+                    uint16_t block = ce_voxel_get(terrain, x, y, z);
+                    if (block == 5) {
+                        if (saw_air)
+                            column_ok = false;
+                        ++counted;
+                        top = y + 1;
+                    } else if (block == 0) {
+                        saw_air = true;
+                    } else {
+                        column_ok = false;
+                    }
+                }
+                if (top >= 3)
+                    found_tall = true;
+            }
+        }
+        CHECK(column_ok);
+        CHECK(counted == placed);
+        CHECK(found_tall);
+        int placed_again = ce_voxel_fill_terrain(terrain, 17u, 1, 2, 0.2f, 5);
+        CHECK(placed_again == placed);
+        CHECK(ce_voxel_fill_terrain(terrain, 17u, 1, 2, 0.0f, 5) == 0);
+        ce_voxel_grid_destroy(terrain);
     }
-    ce_spatial2d_destroy(full);
+    ce_voxel_grid_destroy(NULL);
+
+    /* Raycasts: axis rays, non-unit direction, distance limits and misses. */
+    ce_voxel_grid_desc ray_desc = defaults;
+    ray_desc.width = 4;
+    ray_desc.height = 4;
+    ray_desc.depth = 4;
+    ce_voxel_grid *ray_grid = ce_voxel_grid_create(&ray_desc);
+    CHECK(ray_grid != NULL);
+    if (ray_grid == NULL)
+        return;
+    CHECK(ce_voxel_set(ray_grid, 2, 1, 1, 9));
+    ce_voxel_hit hit;
+    memset(&hit, 0, sizeof(hit));
+    CHECK(ce_voxel_raycast(ray_grid, ce_v3_make(-2.0f, 1.5f, 1.5f),
+                           ce_v3_make(1.0f, 0.0f, 0.0f), 10.0f, &hit));
+    CHECK(hit.x == 2 && hit.y == 1 && hit.z == 1);
+    CHECK(hit.normal_x == -1 && hit.normal_y == 0 && hit.normal_z == 0);
+    CHECK(hit.block == 9);
+    CHECK(nearly(hit.distance, 4.0f, 1e-4f));
+    CHECK(nearly(hit.position.x, 2.0f, 1e-4f));
+    CHECK(nearly(hit.position.y, 1.5f, 1e-4f));
+    CHECK(ce_voxel_raycast(ray_grid, ce_v3_make(5.0f, 1.5f, 1.5f),
+                           ce_v3_make(-1.0f, 0.0f, 0.0f), 10.0f, &hit));
+    CHECK(hit.normal_x == 1 && hit.normal_y == 0 && hit.normal_z == 0);
+    CHECK(nearly(hit.distance, 2.0f, 1e-4f));
+    CHECK(ce_voxel_raycast(ray_grid, ce_v3_make(2.5f, 6.0f, 1.5f),
+                           ce_v3_make(0.0f, -2.0f, 0.0f), 10.0f, &hit));
+    CHECK(hit.y == 1 && hit.normal_y == 1 && hit.normal_x == 0);
+    CHECK(nearly(hit.distance, 4.0f, 1e-4f));
+    CHECK(ce_voxel_raycast(ray_grid, ce_v3_make(2.5f, -2.0f, 1.5f),
+                           ce_v3_make(0.0f, 1.0f, 0.0f), 10.0f, &hit));
+    CHECK(hit.y == 1 && hit.normal_y == -1);
+    CHECK(nearly(hit.distance, 3.0f, 1e-4f));
+    CHECK(ce_voxel_raycast(ray_grid, ce_v3_make(-2.0f, 1.5f, 1.5f),
+                           ce_v3_make(1.0f, 0.0f, 0.0f), 10.0f, NULL));
+    CHECK(!ce_voxel_raycast(ray_grid, ce_v3_make(-2.0f, 1.5f, 1.5f),
+                            ce_v3_make(1.0f, 0.0f, 0.0f), 3.9f, &hit));
+    CHECK(ce_voxel_raycast(ray_grid, ce_v3_make(-2.0f, 1.5f, 1.5f),
+                           ce_v3_make(1.0f, 0.0f, 0.0f), 4.0f, &hit));
+    CHECK(!ce_voxel_raycast(ray_grid, ce_v3_make(0.5f, 3.5f, 0.5f),
+                            ce_v3_make(1.0f, 0.0f, 0.0f), 10.0f, &hit));
+    CHECK(!ce_voxel_raycast(ray_grid, ce_v3_make(0.5f, 0.5f, 0.5f),
+                            ce_v3_make(0.0f, 0.0f, 0.0f), 10.0f, &hit));
+    CHECK(!ce_voxel_raycast(ray_grid, ce_v3_make(0.5f, 0.5f, 0.5f),
+                            ce_v3_make(1.0f, 0.0f, 0.0f), -1.0f, &hit));
+    CHECK(ce_voxel_raycast(ray_grid, ce_v3_make(2.5f, 1.5f, 1.5f),
+                           ce_v3_make(1.0f, 0.0f, 0.0f), 1.0f, &hit));
+    CHECK(hit.distance == 0.0f);
+    CHECK(hit.normal_x == 0 && hit.normal_y == 0 && hit.normal_z == 0);
+    CHECK(ce_voxel_set(ray_grid, 2, 2, 2, 4));
+    CHECK(ce_voxel_raycast(ray_grid, ce_v3_make(-1.0f, -1.0f, -1.0f),
+                           ce_v3_make(1.0f, 1.0f, 1.0f), 20.0f, &hit));
+    CHECK(hit.block == 9 && hit.x == 2 && hit.y == 1 && hit.z == 1);
+    CHECK(nearly(hit.distance, 3.0f * 1.7320508f, 1e-3f));
+
+    /* Swept AABB collision against floors, walls and a ceiling. */
+    ce_voxel_grid_desc move_desc = defaults;
+    move_desc.width = 8;
+    move_desc.height = 8;
+    move_desc.depth = 8;
+    ce_voxel_grid *move_grid = ce_voxel_grid_create(&move_desc);
+    CHECK(move_grid != NULL);
+    if (move_grid != NULL) {
+        CHECK(ce_voxel_fill_box(move_grid, 0, 0, 0, 8, 1, 8, 1) == 64);
+        CHECK(ce_voxel_fill_box(move_grid, 3, 1, 0, 1, 3, 8, 1) == 24);
+        CHECK(ce_voxel_fill_box(move_grid, 0, 1, 3, 8, 3, 1, 1) == 24);
+        CHECK(ce_voxel_fill_box(move_grid, 0, 5, 0, 8, 1, 8, 1) == 64);
+        bool mx = false, my = false, mz = false;
+        ce_v3 size = ce_v3_make(0.5f, 0.5f, 0.5f);
+        ce_v3 start = ce_v3_make(1.0f, 1.0f, 1.0f);
+        ce_v3 moved = ce_voxel_move_aabb(move_grid, start, size, ce_v3_make(10.0f, 0, 0),
+                                         &mx, &my, &mz);
+        CHECK(mx && !my && !mz);
+        CHECK(nearly(moved.x, 2.5f, 1e-4f) && nearly(moved.y, 1.0f, 1e-4f) &&
+              nearly(moved.z, 1.0f, 1e-4f));
+        moved = ce_voxel_move_aabb(move_grid, start, size, ce_v3_make(100.0f, 0, 0),
+                                   &mx, &my, &mz);
+        CHECK(mx && nearly(moved.x, 2.5f, 1e-4f));
+        moved = ce_voxel_move_aabb(move_grid, start, size, ce_v3_make(-5.0f, 0, 0),
+                                   &mx, &my, &mz);
+        CHECK(!mx && !my && !mz && nearly(moved.x, -4.0f, 1e-4f));
+        moved = ce_voxel_move_aabb(move_grid, start, size, ce_v3_make(0, 10.0f, 0),
+                                   &mx, &my, &mz);
+        CHECK(!mx && my && !mz && nearly(moved.y, 4.5f, 1e-4f));
+        moved = ce_voxel_move_aabb(move_grid, start, size, ce_v3_make(0, -10.0f, 0),
+                                   &mx, &my, &mz);
+        CHECK(!mx && my && !mz && nearly(moved.y, 1.0f, 1e-4f));
+        moved = ce_voxel_move_aabb(move_grid, start, size, ce_v3_make(10.0f, 0, 10.0f),
+                                   &mx, &my, &mz);
+        CHECK(mx && !my && mz);
+        CHECK(nearly(moved.x, 2.5f, 1e-4f) && nearly(moved.y, 1.0f, 1e-4f) &&
+              nearly(moved.z, 2.5f, 1e-4f));
+        moved = ce_voxel_move_aabb(move_grid, start, size, ce_v3_make(0, 0, 10.0f),
+                                   &mx, &my, &mz);
+        CHECK(!mx && !my && mz && nearly(moved.z, 2.5f, 1e-4f));
+        CHECK(ce_voxel_aabb_overlaps_solid(move_grid, ce_v3_make(1.0f, 0.75f, 1.0f),
+                                           size));
+        CHECK(!ce_voxel_aabb_overlaps_solid(move_grid, start, size));
+        CHECK(ce_voxel_aabb_overlaps_solid(move_grid, ce_v3_make(2.6f, 1.1f, 1.0f),
+                                           size));
+        CHECK(!ce_voxel_aabb_overlaps_solid(move_grid, ce_v3_make(20.0f, 20.0f, 20.0f),
+                                            size));
+        bool ignored_hit = false;
+        moved = ce_voxel_move_aabb(move_grid, start, ce_v3_make(0, 0, 0),
+                                   ce_v3_make(1, 1, 1), &ignored_hit, NULL, NULL);
+        CHECK(!ignored_hit && moved.x == 1.0f && moved.y == 1.0f && moved.z == 1.0f);
+        moved = ce_voxel_move_aabb(move_grid, start,
+                                   ce_v3_make(NAN, 1, 1), ce_v3_make(1, 1, 1),
+                                   &ignored_hit, NULL, NULL);
+        CHECK(!ignored_hit && moved.x == 1.0f);
+        ce_voxel_grid_destroy(move_grid);
+    }
+
+    /* Face-culled mesh extraction. */
+    ce_voxel_grid_desc mesh_desc = defaults;
+    mesh_desc.width = 2;
+    mesh_desc.height = 2;
+    mesh_desc.depth = 2;
+    ce_voxel_grid *mesh_grid = ce_voxel_grid_create(&mesh_desc);
+    CHECK(mesh_grid != NULL);
+    if (mesh_grid != NULL) {
+        ce_voxel_mesh mesh;
+        memset(&mesh, 0x7f, sizeof(mesh));
+        CHECK(!ce_voxel_extract_mesh(mesh_grid, &mesh));
+        CHECK(mesh.vertices == NULL && mesh.vertex_count == 0);
+        CHECK(mesh.indices == NULL && mesh.index_count == 0);
+        CHECK(ce_voxel_set(mesh_grid, 0, 0, 0, 1));
+        CHECK(ce_voxel_extract_mesh(mesh_grid, &mesh));
+        CHECK(mesh.vertex_count == 24 && mesh.index_count == 36);
+        bool mesh_ok = true;
+        bool normals_seen[6] = {false, false, false, false, false, false};
+        for (int i = 0; i < mesh.vertex_count; ++i) {
+            ce_vertex vertex = mesh.vertices[i];
+            if (vertex.position.x < 0.0f || vertex.position.x > 1.0f ||
+                vertex.position.y < 0.0f || vertex.position.y > 1.0f ||
+                vertex.position.z < 0.0f || vertex.position.z > 1.0f)
+                mesh_ok = false;
+            if (vertex.uv.x < 0.0f || vertex.uv.x > 1.0f || vertex.uv.y < 0.0f ||
+                vertex.uv.y > 1.0f)
+                mesh_ok = false;
+            int axis = -1;
+            int sign = 0;
+            if (vertex.normal.x != 0.0f) {
+                axis = 0;
+                sign = vertex.normal.x > 0.0f ? 1 : -1;
+            } else if (vertex.normal.y != 0.0f) {
+                axis = 1;
+                sign = vertex.normal.y > 0.0f ? 1 : -1;
+            } else if (vertex.normal.z != 0.0f) {
+                axis = 2;
+                sign = vertex.normal.z > 0.0f ? 1 : -1;
+            }
+            if (axis < 0 || fabsf(ce_v3_length(vertex.normal) - 1.0f) > 1e-5f)
+                mesh_ok = false;
+            else
+                normals_seen[axis * 2 + (sign > 0 ? 1 : 0)] = true;
+        }
+        CHECK(mesh_ok);
+        for (int i = 0; i < 6; ++i)
+            CHECK(normals_seen[i]);
+        bool winding_ok = true;
+        for (int i = 0; i + 2 < mesh.index_count; i += 3) {
+            ce_vertex a = mesh.vertices[mesh.indices[i]];
+            ce_vertex b = mesh.vertices[mesh.indices[i + 1]];
+            ce_vertex c = mesh.vertices[mesh.indices[i + 2]];
+            ce_v3 cross = ce_v3_cross(ce_v3_sub(b.position, a.position),
+                                      ce_v3_sub(c.position, a.position));
+            if (ce_v3_dot(cross, a.normal) <= 0.0f)
+                winding_ok = false;
+        }
+        CHECK(winding_ok);
+        ce_voxel_mesh_free(&mesh);
+        CHECK(mesh.vertices == NULL && mesh.indices == NULL);
+
+        CHECK(ce_voxel_set(mesh_grid, 1, 0, 0, 1));
+        CHECK(ce_voxel_extract_mesh(mesh_grid, &mesh));
+        CHECK(mesh.vertex_count == 40 && mesh.index_count == 60);
+        bool shared_face_emitted = false;
+        for (int i = 0; i + 2 < mesh.index_count; i += 3) {
+            ce_vertex a = mesh.vertices[mesh.indices[i]];
+            ce_vertex b = mesh.vertices[mesh.indices[i + 1]];
+            ce_vertex c = mesh.vertices[mesh.indices[i + 2]];
+            ce_v3 centroid = ce_v3_scale(ce_v3_add(ce_v3_add(a.position, b.position),
+                                                  c.position),
+                                         1.0f / 3.0f);
+            if (nearly(centroid.x, 1.0f, 1e-4f))
+                shared_face_emitted = true;
+        }
+        CHECK(!shared_face_emitted);
+        ce_voxel_mesh_free(&mesh);
+        ce_voxel_grid_destroy(mesh_grid);
+    }
 }
 
+
+typedef struct voxel_test_generator_state {
+    int calls;
+} voxel_test_generator_state;
+
+static void voxel_test_generator(ce_voxel_chunk *chunk, void *user)
+{
+    voxel_test_generator_state *state = (voxel_test_generator_state *)user;
+    if (state != NULL)
+        state->calls++;
+    if (ce_voxel_chunk_cy(chunk) == 0)
+        ce_voxel_chunk_set(chunk, 0, 0, 0, 7);
+}
+
+static void test_voxel_streaming(void)
+{
+    ce_voxel_world_desc defaults = ce_voxel_world_desc_default();
+    CHECK(defaults.voxel_size == 1.0f && defaults.view_radius == 4);
+    CHECK(defaults.min_chunk_y == 0 && defaults.max_chunk_y == 1);
+    CHECK(defaults.generator == NULL && defaults.generator_user == NULL);
+    CHECK(CE_VOXEL_CHUNK_SIZE == 16);
+
+    CHECK(ce_voxel_world_create(NULL) == NULL);
+    ce_voxel_world_desc bad = defaults;
+    bad.voxel_size = 0.0f;
+    CHECK(ce_voxel_world_create(&bad) == NULL);
+    bad = defaults;
+    bad.voxel_size = NAN;
+    CHECK(ce_voxel_world_create(&bad) == NULL);
+    bad = defaults;
+    bad.origin.y = INFINITY;
+    CHECK(ce_voxel_world_create(&bad) == NULL);
+    bad = defaults;
+    bad.view_radius = -1;
+    CHECK(ce_voxel_world_create(&bad) == NULL);
+    bad = defaults;
+    bad.view_radius = CE_VOXEL_WORLD_MAX_VIEW + 1;
+    CHECK(ce_voxel_world_create(&bad) == NULL);
+    bad = defaults;
+    bad.min_chunk_y = 2;
+    bad.max_chunk_y = 1;
+    CHECK(ce_voxel_world_create(&bad) == NULL);
+    bad = defaults;
+    bad.min_chunk_y = 0;
+    bad.max_chunk_y = CE_VOXEL_WORLD_MAX_LAYERS;
+    CHECK(ce_voxel_world_create(&bad) == NULL);
+
+    ce_voxel_world_destroy(NULL);
+    CHECK(ce_voxel_world_voxel_size(NULL) == 0.0f);
+    ce_v3 null_origin = ce_voxel_world_origin(NULL);
+    CHECK(null_origin.x == 0.0f && null_origin.y == 0.0f && null_origin.z == 0.0f);
+    CHECK(ce_voxel_world_resident_count(NULL) == 0);
+    ce_voxel_world_stats null_stats;
+    memset(&null_stats, 0x7f, sizeof(null_stats));
+    ce_voxel_world_get_stats(NULL, &null_stats);
+    CHECK(null_stats.resident_chunks == 0 && null_stats.dirty_chunks == 0 &&
+          null_stats.loaded_chunks == 0 && null_stats.evicted_chunks == 0);
+    int qx = -1, qy = -1, qz = -1;
+    ce_voxel_world_position_to_chunk(NULL, ce_v3_make(1, 2, 3), &qx, &qy, &qz);
+    CHECK(qx == 0 && qy == 0 && qz == 0);
+    CHECK(ce_voxel_world_find_chunk(NULL, 0, 0, 0) == NULL);
+    CHECK(ce_voxel_world_ensure_chunk(NULL, 0, 0, 0) == NULL);
+    CHECK(ce_voxel_world_get(NULL, 0, 0, 0) == CE_VOXEL_EMPTY);
+    CHECK(!ce_voxel_world_set(NULL, 0, 0, 0, 1));
+    CHECK(ce_voxel_world_get_at(NULL, ce_v3_make(0, 0, 0)) == CE_VOXEL_EMPTY);
+    CHECK(!ce_voxel_world_aabb_overlaps_solid(NULL, ce_v3_make(0, 0, 0),
+                                              ce_v3_make(1, 1, 1)));
+    CHECK(ce_voxel_world_update(NULL, ce_v3_make(0, 0, 0), 1) == 0);
+    CHECK(ce_voxel_world_dirty_count(NULL) == 0);
+    CHECK(ce_voxel_chunk_cx(NULL) == 0 && ce_voxel_chunk_cy(NULL) == 0 &&
+          ce_voxel_chunk_cz(NULL) == 0);
+    CHECK(ce_voxel_chunk_get(NULL, 0, 0, 0) == CE_VOXEL_EMPTY);
+    CHECK(!ce_voxel_chunk_set(NULL, 0, 0, 0, 1));
+    ce_voxel_chunk_fill(NULL, 1);
+    CHECK(ce_voxel_world_chunk_mesh(NULL, 0, 0, 0) == NULL);
+    CHECK(ce_voxel_world_sync_meshes(NULL, NULL, 0) == 0);
+    CHECK(ce_voxel_world_gpu_mesh_chunk(NULL, NULL, 0, 0, 0) == NULL);
+    CHECK(!ce_voxel_gpu_mesher_valid(NULL));
+    ce_voxel_gpu_mesher_destroy(NULL);
+
+    voxel_test_generator_state generator_state = {0};
+    ce_voxel_world_desc desc = defaults;
+    desc.voxel_size = 0.5f;
+    desc.origin = ce_v3_make(-1.0f, 2.0f, 3.0f);
+    desc.view_radius = 1;
+    desc.min_chunk_y = 0;
+    desc.max_chunk_y = 1;
+    desc.generator = voxel_test_generator;
+    desc.generator_user = &generator_state;
+    ce_voxel_world *world = ce_voxel_world_create(&desc);
+    CHECK(world != NULL);
+    if (world == NULL)
+        return;
+    CHECK(ce_voxel_world_voxel_size(world) == 0.5f);
+    ce_v3 origin = ce_voxel_world_origin(world);
+    CHECK(origin.x == -1.0f && origin.y == 2.0f && origin.z == 3.0f);
+    CHECK(ce_voxel_world_resident_count(world) == 0);
+    CHECK(ce_voxel_world_dirty_count(world) == 0);
+
+    ce_voxel_chunk *chunk = ce_voxel_world_ensure_chunk(world, 0, 0, 0);
+    CHECK(chunk != NULL);
+    CHECK(generator_state.calls == 1);
+    CHECK(ce_voxel_chunk_cx(chunk) == 0 && ce_voxel_chunk_cy(chunk) == 0 &&
+          ce_voxel_chunk_cz(chunk) == 0);
+    ce_v3 chunk_origin = ce_voxel_chunk_origin(chunk);
+    CHECK(nearly(chunk_origin.x, -1.0f, 1e-6f));
+    CHECK(nearly(chunk_origin.y, 2.0f, 1e-6f));
+    CHECK(nearly(chunk_origin.z, 3.0f, 1e-6f));
+    ce_aabb chunk_bounds = ce_voxel_chunk_bounds(chunk);
+    CHECK(nearly(chunk_bounds.max.x, 7.0f, 1e-6f));
+    CHECK(nearly(chunk_bounds.max.y, 10.0f, 1e-6f));
+    CHECK(nearly(chunk_bounds.max.z, 11.0f, 1e-6f));
+    CHECK(ce_voxel_chunk_get(chunk, 0, 0, 0) == 7);
+    CHECK(ce_voxel_chunk_get(chunk, -1, 0, 0) == CE_VOXEL_EMPTY);
+    CHECK(!ce_voxel_chunk_set(chunk, 16, 0, 0, 1));
+    CHECK(ce_voxel_chunk_set(chunk, 1, 2, 3, 9));
+    CHECK(ce_voxel_chunk_get(chunk, 1, 2, 3) == 9);
+    ce_voxel_chunk_fill(chunk, 0);
+    CHECK(ce_voxel_chunk_get(chunk, 1, 2, 3) == CE_VOXEL_EMPTY);
+    CHECK(ce_voxel_world_resident_count(world) == 1);
+    CHECK(ce_voxel_world_dirty_count(world) == 1);
+
+    CHECK(ce_voxel_world_set(world, 5, 0, 0, 4));
+    CHECK(ce_voxel_world_get(world, 5, 0, 0) == 4);
+    CHECK(!ce_voxel_world_set(world, 100, 0, 0, 4));
+    CHECK(ce_voxel_world_get(world, 100, 0, 0) == CE_VOXEL_EMPTY);
+
+    ce_voxel_chunk *east = ce_voxel_world_ensure_chunk(world, 1, 0, 0);
+    CHECK(east != NULL && generator_state.calls == 2);
+    CHECK(ce_voxel_world_resident_count(world) == 2);
+    CHECK(ce_voxel_world_dirty_count(world) == 2);
+    CHECK(ce_voxel_world_find_chunk(world, 1, 0, 0) == east);
+    CHECK(ce_voxel_world_ensure_chunk(world, 1, 0, 0) == east);
+    CHECK(generator_state.calls == 2);
+    CHECK(ce_voxel_world_ensure_chunk(world, 0, 2, 0) == NULL);
+
+    int bx = 0, by = 0, bz = 0, lx = 0, ly = 0, lz = 0;
+    ce_voxel_world_block_to_chunk(world, -1, 0, -1, &bx, &by, &bz, &lx, &ly, &lz);
+    CHECK(bx == -1 && by == 0 && bz == -1);
+    CHECK(lx == 15 && ly == 0 && lz == 15);
+    ce_voxel_chunk *corner = ce_voxel_world_ensure_chunk(world, -1, 0, -1);
+    CHECK(corner != NULL);
+    CHECK(ce_voxel_chunk_set(corner, 15, 0, 15, 11));
+    CHECK(ce_voxel_world_get(world, -1, 0, -1) == 11);
+    ce_v3 corner_center = ce_v3_make(-1.25f, 2.25f, 2.75f);
+    CHECK(ce_voxel_world_get_at(world, corner_center) == 11);
+    CHECK(ce_voxel_world_aabb_overlaps_solid(world, corner_center,
+                                             ce_v3_make(0.1f, 0.1f, 0.1f)));
+    CHECK(!ce_voxel_world_aabb_overlaps_solid(world, ce_v3_make(50.0f, 50.0f, 50.0f),
+                                              ce_v3_make(1.0f, 1.0f, 1.0f)));
+    ce_voxel_world_position_to_chunk(world, ce_v3_make(-1.1f, 2.25f, 3.1f), &qx, &qy,
+                                     &qz);
+    CHECK(qx == -1 && qy == 0 && qz == 0);
+    ce_voxel_world_get_stats(world, &null_stats);
+    CHECK(null_stats.resident_chunks == 3 && null_stats.loaded_chunks == 3);
+    CHECK(null_stats.evicted_chunks == 0);
+
+    /* Update/window streaming in a fresh world. */
+    ce_voxel_world_desc stream_desc = defaults;
+    stream_desc.voxel_size = 1.0f;
+    stream_desc.origin = ce_v3_make(0.0f, 0.0f, 0.0f);
+    stream_desc.view_radius = 1;
+    stream_desc.min_chunk_y = 0;
+    stream_desc.max_chunk_y = 1;
+    stream_desc.generator = NULL;
+    ce_voxel_world *stream = ce_voxel_world_create(&stream_desc);
+    CHECK(stream != NULL);
+    if (stream != NULL) {
+        CHECK(ce_voxel_world_update(stream, ce_v3_make(NAN, 0, 0), 4) == 0);
+        CHECK(ce_voxel_world_update(stream, ce_v3_make(0, 0, 0), 3) == 3);
+        CHECK(ce_voxel_world_resident_count(stream) == 3);
+        CHECK(ce_voxel_world_find_chunk(stream, 0, 0, 0) != NULL);
+        CHECK(ce_voxel_world_find_chunk(stream, 0, 1, 0) != NULL);
+        CHECK(ce_voxel_world_find_chunk(stream, -1, 0, 0) != NULL);
+        CHECK(ce_voxel_world_find_chunk(stream, 1, 0, 0) == NULL);
+        CHECK(ce_voxel_world_dirty_count(stream) == 3);
+
+        CHECK(ce_voxel_world_update(stream, ce_v3_make(0, 0, 0), 2) == 2);
+        CHECK(ce_voxel_world_resident_count(stream) == 5);
+        CHECK(ce_voxel_world_update(stream, ce_v3_make(0, 0, 0), 0) == 5);
+        CHECK(ce_voxel_world_resident_count(stream) == 10);
+        ce_voxel_world_stats stats;
+        ce_voxel_world_get_stats(stream, &stats);
+        CHECK(stats.loaded_chunks == 10 && stats.evicted_chunks == 0);
+        CHECK(stats.dirty_chunks == 10);
+
+        CHECK(ce_voxel_world_update(stream, ce_v3_make(32, 0, 0), 0) == 8);
+        CHECK(ce_voxel_world_resident_count(stream) == 10);
+        ce_voxel_world_get_stats(stream, &stats);
+        CHECK(stats.evicted_chunks == 8 && stats.loaded_chunks == 18);
+        CHECK(ce_voxel_world_find_chunk(stream, -1, 0, 0) == NULL);
+        CHECK(ce_voxel_world_find_chunk(stream, 0, 0, 0) == NULL);
+        CHECK(ce_voxel_world_find_chunk(stream, 1, 0, 0) != NULL);
+        CHECK(ce_voxel_world_find_chunk(stream, 3, 1, 0) != NULL);
+        CHECK(ce_voxel_world_find_chunk(stream, 2, 1, 0) != NULL);
+    }
+    ce_voxel_world_destroy(stream);
+    ce_voxel_world_destroy(world);
+}
+
+
+static void test_physics_queries(void)
+{
+    ce_physics_body_desc defaults = ce_physics_body_desc_default();
+    CHECK(defaults.layer == 1u && defaults.mask == 0xFFFFFFFFu);
+    ce_character_controller_desc cdef = ce_character_controller_desc_default();
+    CHECK(cdef.layer == 1u && cdef.mask == 0xFFFFFFFFu);
+
+    ce_physics *world = ce_physics_create();
+    CHECK(world != NULL);
+    if (world == NULL)
+        return;
+    ce_physics_set_ground(world, true, 0.0f);
+
+    ce_physics_body_desc desc = ce_physics_body_desc_default();
+    desc.position = ce_v3_make(0, 2, 0);
+    desc.shape = CE_BODY_BOX;
+    desc.half_extents = ce_v3_make(1, 1, 1);
+    desc.mass = 0.0f;
+    int box = ce_physics_add_body(world, &desc);
+    CHECK(box > 0);
+
+    desc = ce_physics_body_desc_default();
+    desc.position = ce_v3_make(5, 0, 0);
+    desc.radius = 1.0f;
+    desc.layer = 1u;
+    desc.mask = 0xFFFFFFFFu;
+    int sphere = ce_physics_add_body(world, &desc);
+    CHECK(sphere > 0);
+
+    desc = ce_physics_body_desc_default();
+    desc.position = ce_v3_make(-5, 0, 0);
+    desc.shape = CE_BODY_CAPSULE;
+    desc.radius = 0.5f;
+    desc.half_extents = ce_v3_make(0.5f, 1.0f, 0.5f);
+    int capsule = ce_physics_add_body(world, &desc);
+    CHECK(capsule > 0);
+
+    desc = ce_physics_body_desc_default();
+    desc.position = ce_v3_make(0, 0, 5);
+    desc.shape = CE_BODY_CONVEX;
+    desc.half_extents = ce_v3_make(1, 1, 1);
+    desc.convex_point_count = 8;
+    int cidx = 0;
+    for (int sx = -1; sx <= 1; sx += 2)
+        for (int sy = -1; sy <= 1; sy += 2)
+            for (int sz = -1; sz <= 1; sz += 2)
+                desc.convex_points[cidx++] = ce_v3_make(sx, sy, sz);
+    int convex = ce_physics_add_body(world, &desc);
+    CHECK(convex > 0);
+
+    desc = ce_physics_body_desc_default();
+    desc.position = ce_v3_make(0, 2, -3);
+    desc.radius = 1.0f;
+    desc.is_trigger = true;
+    int trigger = ce_physics_add_body(world, &desc);
+    CHECK(trigger > 0);
+
+    uint32_t layer = 0, mask = 0;
+    CHECK(ce_physics_body_filter(world, sphere, &layer, &mask));
+    CHECK(layer == 1u && mask == 0xFFFFFFFFu);
+    CHECK(!ce_physics_body_filter(world, 99999, &layer, &mask));
+    CHECK(!ce_physics_body_filter(NULL, sphere, &layer, &mask));
+    CHECK(ce_physics_set_body_filter(world, sphere, 4u, 2u));
+    CHECK(ce_physics_body_filter(world, sphere, &layer, &mask));
+    CHECK(layer == 4u && mask == 2u);
+    CHECK(ce_physics_set_body_filter(world, sphere, 1u, 0xFFFFFFFFu));
+    CHECK(!ce_physics_set_body_filter(world, 99999, 1u, 1u));
+    CHECK(!ce_physics_set_body_filter(NULL, sphere, 1u, 1u));
+
+    /* Raycast: nearest hit skips the trigger and reports the box. */
+    ce_physics_ray_hit hit;
+    memset(&hit, 0, sizeof(hit));
+    CHECK(ce_physics_raycast(world, ce_v3_make(0, 2, -5), ce_v3_make(0, 0, 1), 20.0f,
+                             0xFFFFFFFFu, &hit));
+    CHECK(hit.body == box);
+    CHECK(nearly(hit.distance, 4.0f, 1e-4f));
+    CHECK(nearly_v3(hit.point, ce_v3_make(0, 2, -1), 1e-4f));
+    CHECK(nearly_v3(hit.normal, ce_v3_make(0, 0, -1), 1e-4f));
+    CHECK(hit.entity.id == 0u && hit.entity.generation == 0u);
+    CHECK(ce_physics_raycast(world, ce_v3_make(0, 2, -5), ce_v3_make(0, 0, 1), 20.0f,
+                             0xFFFFFFFFu, NULL));
+
+    /* Non-normalized direction and distance limits. */
+    CHECK(!ce_physics_raycast(world, ce_v3_make(0, 2, -5), ce_v3_make(0, 0, 1), 3.0f,
+                              0xFFFFFFFFu, &hit));
+    CHECK(ce_physics_raycast(world, ce_v3_make(0, 2, -11), ce_v3_make(0, 0, 2), 20.0f,
+                             0xFFFFFFFFu, &hit));
+    CHECK(hit.body == box && nearly(hit.distance, 10.0f, 1e-4f));
+
+    /* Layer mask filtering: box is on layer 2. */
+    CHECK(ce_physics_set_body_filter(world, box, 2u, 0xFFFFFFFFu));
+    CHECK(!ce_physics_raycast(world, ce_v3_make(0, 2, -5), ce_v3_make(0, 0, 1), 20.0f,
+                              1u, &hit));
+    CHECK(ce_physics_raycast(world, ce_v3_make(0, 2, -5), ce_v3_make(0, 0, 1), 20.0f,
+                             2u, &hit));
+    CHECK(hit.body == box);
+    CHECK(ce_physics_set_body_filter(world, box, 1u, 0xFFFFFFFFu));
+
+    /* Sphere, capsule, convex and ground hits. */
+    CHECK(ce_physics_raycast(world, ce_v3_make(5, 0, -5), ce_v3_make(0, 0, 1), 20.0f,
+                             0xFFFFFFFFu, &hit));
+    CHECK(hit.body == sphere && nearly(hit.distance, 4.0f, 1e-4f));
+    CHECK(nearly_v3(hit.normal, ce_v3_make(0, 0, -1), 1e-4f));
+
+    CHECK(ce_physics_raycast(world, ce_v3_make(-5, 5, 0), ce_v3_make(0, -1, 0), 20.0f,
+                             0xFFFFFFFFu, &hit));
+    CHECK(hit.body == capsule && nearly(hit.distance, 3.5f, 1e-4f));
+    CHECK(nearly_v3(hit.point, ce_v3_make(-5, 1.5f, 0), 1e-4f));
+    CHECK(nearly_v3(hit.normal, ce_v3_make(0, 1, 0), 1e-4f));
+
+    CHECK(ce_physics_raycast(world, ce_v3_make(0, 0, 10), ce_v3_make(0, 0, -1), 20.0f,
+                             0xFFFFFFFFu, &hit));
+    CHECK(hit.body == convex && nearly(hit.distance, 4.0f, 1e-4f));
+    CHECK(nearly_v3(hit.normal, ce_v3_make(0, 0, 1), 1e-4f));
+
+    CHECK(ce_physics_raycast(world, ce_v3_make(10, 5, 0), ce_v3_make(0, -1, 0), 20.0f,
+                             0xFFFFFFFFu, &hit));
+    CHECK(hit.body == -1 && nearly(hit.distance, 5.0f, 1e-4f));
+    CHECK(nearly_v3(hit.point, ce_v3_make(10, 0, 0), 1e-4f));
+    CHECK(nearly_v3(hit.normal, ce_v3_make(0, 1, 0), 1e-4f));
+    CHECK(!ce_physics_raycast(world, ce_v3_make(10, 5, 0), ce_v3_make(0, -1, 0), 20.0f,
+                              2u, &hit));
+
+    /* A ray starting inside a shape skips that shape. */
+    CHECK(!ce_physics_raycast(world, ce_v3_make(0, 2, 0), ce_v3_make(0, 0, 1), 20.0f,
+                              0xFFFFFFFFu, &hit));
+    /* Invalid ray arguments. */
+    CHECK(!ce_physics_raycast(NULL, ce_v3_make(0, 0, 0), ce_v3_make(0, 0, 1), 1.0f,
+                              0xFFFFFFFFu, &hit));
+    CHECK(!ce_physics_raycast(world, ce_v3_make(0, 0, 0), ce_v3_make(0, 0, 0), 1.0f,
+                              0xFFFFFFFFu, &hit));
+    CHECK(!ce_physics_raycast(world, ce_v3_make(0, 0, 0), ce_v3_make(1, 0, 0), -1.0f,
+                              0xFFFFFFFFu, &hit));
+    CHECK(!ce_physics_raycast(world, ce_v3_make(0, 0, 0), ce_v3_make(1, 0, 0), NAN,
+                              0xFFFFFFFFu, &hit));
+    CHECK(!ce_physics_raycast(world, ce_v3_make(NAN, 0, 0), ce_v3_make(1, 0, 0), 1.0f,
+                              0xFFFFFFFFu, &hit));
+
+    /* Overlap queries skip triggers and honour layer masks. */
+    int handles[8] = {0};
+    CHECK(ce_physics_overlap_sphere(world, ce_v3_make(0, 2, 0), 0.25f,
+                                    0xFFFFFFFFu, handles, 8) == 1);
+    CHECK(handles[0] == box);
+    CHECK(ce_physics_overlap_sphere(world, ce_v3_make(0, 2, 0), 8.0f,
+                                    0xFFFFFFFFu, handles, 2) == 4);
+    for (int i = 0; i < 2; ++i)
+        CHECK(handles[i] == box || handles[i] == sphere || handles[i] == capsule ||
+              handles[i] == convex);
+    CHECK(ce_physics_overlap_sphere(world, ce_v3_make(5, 0, 0), 0.5f,
+                                    0xFFFFFFFFu, handles, 8) == 1);
+    CHECK(handles[0] == sphere);
+    CHECK(ce_physics_set_body_filter(world, sphere, 8u, 8u));
+    CHECK(ce_physics_overlap_sphere(world, ce_v3_make(5, 0, 0), 0.5f, 1u, handles, 8) == 0);
+    CHECK(ce_physics_overlap_sphere(world, ce_v3_make(5, 0, 0), 0.5f, 8u, handles, 8) == 1);
+    CHECK(ce_physics_set_body_filter(world, sphere, 1u, 0xFFFFFFFFu));
+
+    CHECK(ce_physics_overlap_box(world, ce_v3_make(0, 0, 5), ce_v3_make(0.25f, 0.25f, 0.25f),
+                                 0xFFFFFFFFu, handles, 8) == 1);
+    CHECK(handles[0] == convex);
+    CHECK(ce_physics_overlap_box(world, ce_v3_make(0, 2, 0), ce_v3_make(1, 1, 1),
+                                 0xFFFFFFFFu, NULL, 0) == 1);
+    CHECK(ce_physics_overlap_sphere(NULL, ce_v3_make(0, 0, 0), 1.0f, 0xFFFFFFFFu,
+                                    handles, 8) == 0);
+    CHECK(ce_physics_overlap_sphere(world, ce_v3_make(0, 0, 0), 0.0f, 0xFFFFFFFFu,
+                                    handles, 8) == 0);
+    CHECK(ce_physics_overlap_sphere(world, ce_v3_make(0, 0, 0), NAN, 0xFFFFFFFFu,
+                                    handles, 8) == 0);
+    CHECK(ce_physics_overlap_box(world, ce_v3_make(0, 0, 0), ce_v3_make(-1, 1, 1),
+                                 0xFFFFFFFFu, handles, 8) == 0);
+    CHECK(ce_physics_overlap_box(world, ce_v3_make(0, 0, 0), ce_v3_make(1, 1, NAN),
+                                 0xFFFFFFFFu, handles, 8) == 0);
+
+    /* Filtering affects ordinary contacts. */
+    ce_physics *collide_world = ce_physics_create();
+    CHECK(collide_world != NULL);
+    if (collide_world != NULL) {
+        ce_physics_set_ground(collide_world, false, 0.0f);
+        ce_physics_set_gravity(collide_world, ce_v3_make(0, 0, 0));
+        ce_physics_body_desc a = ce_physics_body_desc_default();
+        a.position = ce_v3_make(0, 0, 0);
+        a.velocity = ce_v3_make(2, 0, 0);
+        a.radius = 1.0f;
+        a.linear_damping = 0.0f;
+        a.restitution = 0.0f;
+        a.friction = 0.0f;
+        a.layer = 1u;
+        a.mask = 1u;
+        ce_physics_body_desc b = ce_physics_body_desc_default();
+        b.position = ce_v3_make(2, 0, 0);
+        b.radius = 1.0f;
+        b.mass = 0.0f;
+        b.layer = 2u;
+        b.mask = 2u;
+        int body_a = ce_physics_add_body(collide_world, &a);
+        int body_b = ce_physics_add_body(collide_world, &b);
+        CHECK(body_a > 0 && body_b > 0);
+        simulate_physics(collide_world, NULL, 0.5f);
+        CHECK(ce_physics_body_velocity(collide_world, body_a).x > 1.9f);
+        CHECK(ce_physics_body_position(collide_world, body_a).x > 0.9f);
+        CHECK(ce_physics_set_body_filter(collide_world, body_a, 1u, 0xFFFFFFFFu));
+        CHECK(ce_physics_set_body_filter(collide_world, body_b, 1u, 0xFFFFFFFFu));
+        simulate_physics(collide_world, NULL, 0.5f);
+        CHECK(ce_physics_body_velocity(collide_world, body_a).x < 1.0f ||
+              ce_physics_body_position(collide_world, body_a).x < 1.0f);
+        ce_physics_destroy(collide_world);
+    }
+
+    ce_character_controller *controller = ce_character_controller_create(world, &cdef);
+    CHECK(controller != NULL);
+    if (controller != NULL) {
+        CHECK(!ce_character_controller_set_filter(NULL, 1u, 1u));
+        CHECK(ce_character_controller_set_filter(controller, 1u, 0u));
+        ce_character_controller_teleport(controller, ce_v3_make(10, 2, 0));
+        for (int i = 0; i < 30; ++i)
+            CHECK(ce_character_controller_update(controller, ce_v3_make(0, 0, 0), false,
+                                                 1.0f / 60.0f));
+        CHECK(ce_character_controller_position(controller).y < 0.5f);
+        CHECK(ce_character_controller_set_filter(controller, 1u, 0xFFFFFFFFu));
+        ce_character_controller_teleport(controller, ce_v3_make(10, 2, 0));
+        for (int i = 0; i < 60; ++i)
+            CHECK(ce_character_controller_update(controller, ce_v3_make(0, 0, 0), false,
+                                                 1.0f / 60.0f));
+        CHECK(ce_character_controller_grounded(controller));
+        CHECK(nearly(ce_character_controller_position(controller).y,
+                     cdef.height * 0.5f, 0.03f));
+        ce_character_controller_destroy(controller);
+    }
+    ce_physics_destroy(world);
+}
+
+static void test_navgraph(void)
+{
+    ce_navgraph *graph = ce_navgraph_create();
+    CHECK(graph != NULL);
+    if (graph == NULL)
+        return;
+    CHECK(ce_navgraph_node_count(NULL) == 0);
+    CHECK(ce_navgraph_edge_count(NULL) == 0);
+    CHECK(ce_navgraph_add_node(NULL, ce_v3_make(0, 0, 0)) == -1);
+    CHECK(ce_navgraph_add_node(graph, ce_v3_make(NAN, 0, 0)) == -1);
+    CHECK(ce_navgraph_nearest_node(NULL, ce_v3_make(0, 0, 0), 10.0f) == -1);
+    CHECK(ce_navgraph_nearest_node(graph, ce_v3_make(0, 0, 0), 10.0f) == -1);
+
+    int n1 = ce_navgraph_add_node(graph, ce_v3_make(0, 0, 0));
+    int n2 = ce_navgraph_add_node(graph, ce_v3_make(3, 0, 0));
+    int n3 = ce_navgraph_add_node(graph, ce_v3_make(3, 0, 4));
+    int n4 = ce_navgraph_add_node(graph, ce_v3_make(0, 0, 4));
+    int n5 = ce_navgraph_add_node(graph, ce_v3_make(10, 0, 0));
+    CHECK(n1 == 1 && n2 == 2 && n3 == 3 && n4 == 4 && n5 == 5);
+    CHECK(ce_navgraph_node_count(graph) == 5);
+    ce_v3 pos;
+    CHECK(ce_navgraph_node_position(graph, n3, &pos));
+    CHECK(nearly_v3(pos, ce_v3_make(3, 0, 4), 1e-5f));
+    CHECK(!ce_navgraph_node_position(graph, 99, &pos));
+    CHECK(!ce_navgraph_set_node_position(graph, 99, pos));
+    CHECK(!ce_navgraph_set_node_position(graph, n3, ce_v3_make(INFINITY, 0, 0)));
+    CHECK(ce_navgraph_set_node_position(graph, n3, ce_v3_make(3, 0, 4)));
+    CHECK(ce_navgraph_node_position(graph, n3, NULL));
+
+    CHECK(!ce_navgraph_add_edge(graph, n1, n1, 1.0f));
+    CHECK(!ce_navgraph_add_edge(graph, n1, 99, 1.0f));
+    CHECK(!ce_navgraph_add_edge(graph, n1, n2, NAN));
+    CHECK(!ce_navgraph_add_edge(NULL, n1, n2, 1.0f));
+    CHECK(ce_navgraph_add_bidirectional_edge(graph, n1, n2, 0.0f));
+    CHECK(ce_navgraph_has_edge(graph, n1, n2) && ce_navgraph_has_edge(graph, n2, n1));
+    CHECK(ce_navgraph_edge_count(graph) == 2);
+    CHECK(ce_navgraph_add_bidirectional_edge(graph, n2, n3, 0.0f));
+    CHECK(ce_navgraph_add_bidirectional_edge(graph, n3, n4, 0.0f));
+    CHECK(ce_navgraph_add_bidirectional_edge(graph, n4, n1, 0.0f));
+    CHECK(ce_navgraph_add_edge(graph, n2, n5, 1.0f));
+    CHECK(!ce_navgraph_has_edge(graph, n5, n2));
+    CHECK(ce_navgraph_edge_count(graph) == 9);
+
+    /* Duplicate edges replace the cost rather than adding another edge. */
+    CHECK(ce_navgraph_add_edge(graph, n1, n2, 3.0f));
+    CHECK(ce_navgraph_add_edge(graph, n1, n2, 0.0f));
+    CHECK(ce_navgraph_edge_count(graph) == 9);
+    CHECK(ce_navgraph_add_edge(graph, n1, n3, 2.0f));
+    CHECK(ce_navgraph_edge_count(graph) == 10);
+
+    int path[CE_NAVGRAPH_MAX_NODES];
+    float cost = -1.0f;
+    int count = ce_navgraph_find_path(graph, n1, n3, path, CE_NAVGRAPH_MAX_NODES, &cost);
+    CHECK(count == 2 && path[0] == n1 && path[1] == n3);
+    CHECK(nearly(cost, 2.0f, 1e-4f));
+    /* Direct edge is too low-cost for a naive Euclidean heuristic; A* still
+     * finds the optimal route. */
+    CHECK(ce_navgraph_remove_edge(graph, n1, n3));
+    count = ce_navgraph_find_path(graph, n1, n3, path, CE_NAVGRAPH_MAX_NODES, &cost);
+    CHECK(count == 3 && path[0] == n1 && path[1] == n2 && path[2] == n3);
+    CHECK(nearly(cost, 7.0f, 1e-4f));
+    CHECK(ce_navgraph_find_path(graph, n1, n3, path, 2, &cost) == 0);
+    CHECK(ce_navgraph_find_path(graph, n1, n3, NULL, 8, &cost) == 0);
+    CHECK(ce_navgraph_find_path(graph, n1, n3, path, 0, &cost) == 0);
+    CHECK(ce_navgraph_find_path(NULL, n1, n3, path, 8, &cost) == 0);
+    CHECK(ce_navgraph_find_path(graph, n1, 99, path, 8, &cost) == 0);
+    CHECK(ce_navgraph_find_path(graph, n1, n1, path, 1, &cost) == 1);
+    CHECK(path[0] == n1 && nearly(cost, 0.0f, 0.0f));
+    CHECK(ce_navgraph_find_path(graph, n1, n5, path, 8, &cost) == 3);
+    CHECK(path[0] == n1 && path[1] == n2 && path[2] == n5);
+    CHECK(nearly(cost, 4.0f, 1e-4f));
+    CHECK(ce_navgraph_find_path(graph, n5, n1, path, 8, &cost) == 0);
+
+    CHECK(ce_navgraph_nearest_node(graph, ce_v3_make(2.9f, 0, 0.1f), 1.0f) == n2);
+    CHECK(ce_navgraph_nearest_node(graph, ce_v3_make(2.9f, 0, 0.1f), 0.01f) == -1);
+    CHECK(ce_navgraph_nearest_node(graph, ce_v3_make(2.9f, 0, 0.1f), -1.0f) == n2);
+    CHECK(ce_navgraph_nearest_node(graph, ce_v3_make(NAN, 0, 0), 1.0f) == -1);
+    CHECK(ce_navgraph_nearest_node(graph, ce_v3_make(0, 0, 0), NAN) == -1);
+
+    CHECK(!ce_navgraph_remove_edge(graph, n1, n5));
+    CHECK(ce_navgraph_remove_edge(graph, n2, n5));
+    CHECK(!ce_navgraph_has_edge(graph, n2, n5));
+    CHECK(ce_navgraph_find_path(graph, n1, n5, path, 8, &cost) == 0);
+    CHECK(ce_navgraph_remove_node(graph, n2));
+    CHECK(!ce_navgraph_remove_node(graph, n2));
+    CHECK(ce_navgraph_node_count(graph) == 4);
+    CHECK(!ce_navgraph_has_edge(graph, n1, n2) && !ce_navgraph_has_edge(graph, n2, n3));
+    CHECK(ce_navgraph_find_path(graph, n1, n3, path, 8, &cost) == 3);
+    CHECK(path[0] == n1 && path[1] == n4 && path[2] == n3);
+    CHECK(nearly(cost, 7.0f, 1e-4f));
+
+    int replaced = ce_navgraph_add_node(graph, ce_v3_make(0, 0, 0));
+    CHECK(replaced > n5);
+    CHECK(ce_navgraph_nearest_node(graph, ce_v3_make(0, 0, 0), 0.0f) == n1);
+    ce_navgraph_destroy(graph);
+    ce_navgraph_destroy(NULL);
+}
+
+#include "test_mesh_collider.c"
+#include "test_lod.c"
+#include "test_inputmap_persist.c"
 
 int main(void)
 {
@@ -15753,6 +14944,7 @@ int main(void)
     test_math_extras();
     test_physics();
     test_physics_extensions();
+    test_physics_queries();
     test_animation();
     test_input_map();
     test_scheduler();
@@ -15775,6 +14967,7 @@ int main(void)
     test_scene_migration();
     test_embedded_scripting();
     test_shader_languages();
+    test_shader_loader();
     test_python_scripting();
     test_skeleton_and_animation_machine();
     test_profiler_and_debug_draw();
@@ -15788,9 +14981,9 @@ int main(void)
     test_prefabs();
     test_frame_features();
     test_scene_instances_v3();
-    test_navgrid();
-    test_camera2d();
-    test_tilemap();
+    test_hair_cpu();
+    test_voxel();
+    test_voxel_streaming();
     test_console();
     test_eventbus();
     test_localization();
@@ -15800,23 +14993,21 @@ int main(void)
     test_eventbus_extras();
     test_localization_extras();
     test_image_ops_extras();
-    test_camera2d_extras();
     test_time_of_day();
     test_sdf_terrain();
     test_sdf_terrain_water();
     test_jobs();
     test_audio_buses();
-    test_physics2d();
     test_networking();
     test_blackboard();
     test_behavior_trees();
-    test_steering();
-    test_navgrid_flow_field();
+    test_navgraph();
     test_cards();
     test_inventory();
     test_savegame();
-    test_sprite_animation();
-    test_spatial2d();
+    test_mesh_collider();
+    test_lod();
+    test_inputmap_persist();
 
     if (g_failures == 0) {
         printf("cardboard tests: %d checks passed\n", g_checks);

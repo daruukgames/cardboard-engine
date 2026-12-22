@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "cardboard.h"
+#include "../src/internal.h"
 #include "../src/shadow.h"
 
 #include <GL/gl.h>
@@ -69,6 +70,13 @@ static void test_log(ce_log_level level, const char *message, void *user)
         fprintf(stderr, "%s\n", message);
         ++g_errors;
     }
+}
+
+static void silent_test_log(ce_log_level level, const char *message, void *user)
+{
+    (void)level;
+    (void)message;
+    (void)user;
 }
 
 static bool write_test_file(const char *path, const void *data, size_t size)
@@ -442,6 +450,29 @@ static int pixel_diff_count(const unsigned char *a, const unsigned char *b, int 
         }
         if (diff > threshold)
             ++count;
+    }
+    return count;
+}
+
+static int pixel_diff_count_region(const unsigned char *a, const unsigned char *b,
+                                   int width, int x0, int y0, int x1, int y1,
+                                   int threshold)
+{
+    int count = 0;
+    for (int y = y0; y < y1; ++y) {
+        for (int x = x0; x < x1; ++x) {
+            size_t offset = ((size_t)y * (size_t)width + (size_t)x) * 4u;
+            const unsigned char *pa = a + offset;
+            const unsigned char *pb = b + offset;
+            int diff = 0;
+            for (int c = 0; c < 3; ++c) {
+                int d = abs((int)pa[c] - (int)pb[c]);
+                if (d > diff)
+                    diff = d;
+            }
+            if (diff > threshold)
+                ++count;
+        }
     }
     return count;
 }
@@ -4093,6 +4124,219 @@ static void test_post_fx(const test_rig *rig, ce_renderer *renderer)
     ce_scene_destroy(scene);
 }
 
+static bool gl_hair_context_supported(void)
+{
+    const GLubyte *version = glGetString(GL_VERSION);
+    if (version == NULL)
+        return false;
+    int major = 0;
+    int minor = 0;
+    if (sscanf((const char *)version, "%d.%d", &major, &minor) != 2)
+        return false;
+    return major > 4 || (major == 4 && minor >= 3);
+}
+
+static void test_hair_strands(const test_rig *rig, ce_renderer *renderer)
+{
+    bool supported = gl_hair_context_supported();
+    ce_renderer_set_hair_kernel(renderer, CE_HAIR_KERNEL_AUTO);
+    ce_renderer_set_sun(renderer, ce_v3_make(0.35f, 0.80f, 0.45f),
+                        ce_color_rgb(1.0f, 0.92f, 0.82f), 1.25f);
+    ce_renderer_set_ambient(renderer, ce_color_rgb(0.32f, 0.40f, 0.52f),
+                            ce_color_rgb(0.12f, 0.12f, 0.14f));
+    ce_renderer_set_fog(renderer, ce_color_rgb(0.0f, 0.0f, 0.0f), 0.0f);
+    ce_renderer_set_height_fog(renderer, 0.0f, 0.0f);
+    ce_renderer_set_backdrop(renderer, ce_color_rgb(0.18f, 0.34f, 0.62f),
+                             ce_color_rgb(0.76f, 0.80f, 0.86f));
+
+    ce_framebuffer *target = ce_framebuffer_create(320, 180, true);
+    ce_scene *scene = ce_scene_create();
+    CHECK(target != NULL && scene != NULL);
+    if (target != NULL && scene != NULL) {
+        spawn_ground(scene, rig);
+        ce_material hair = ce_material_hair(ce_color_make(0.95f, 0.36f, 0.28f, 1.0f));
+        hair.hair.density = 120.0f;
+        hair.hair.length = 0.25f;
+        hair.hair.thickness = 0.02f;
+        hair.hair.taper = 0.72f;
+        hair.hair.clump = 0.35f;
+        hair.hair.frizz = 0.30f;
+        hair.hair.flow = 0.50f;
+        hair.hair.gravity = 0.40f;
+        hair.hair.wind_strength = 0.0f;
+        hair.hair.segments = 4;
+        hair.hair.seed = 101u;
+        ce_entity entity = spawn_box(scene, rig, ce_v3_make(0.0f, 1.15f, 0.0f),
+                                     ce_v3_make(2, 2, 2), &hair, false, NULL, "hair box");
+        ce_camera camera = ce_camera_create(ce_v3_make(0.0f, 1.7f, 6.2f),
+                                            ce_v3_make(0.0f, 1.2f, 0.0f),
+                                            320.0f / 180.0f);
+        camera.fov_y_degrees = 44.0f;
+
+        ce_material no_hair = hair;
+        no_hair.hair_enabled = false;
+        ce_scene_set_mesh(scene, entity, rig->box, &no_hair);
+        unsigned char *off_pixels = NULL;
+        unsigned char *on_pixels = NULL;
+        ce_render_stats off_stats, on_stats, generic_stats;
+        memset(&off_stats, 0, sizeof(off_stats));
+        memset(&on_stats, 0, sizeof(on_stats));
+        memset(&generic_stats, 0, sizeof(generic_stats));
+        CHECK(render_capture(renderer, scene, &camera, target, 320, 180, false, false,
+                             &off_pixels, &off_stats));
+        CHECK(off_stats.hair_draws == 0);
+        CHECK(off_stats.hair_strands == 0);
+
+        ce_scene_set_mesh(scene, entity, rig->box, &hair);
+        CHECK(render_capture(renderer, scene, &camera, target, 320, 180, false, false,
+                             &on_pixels, &on_stats));
+        if (supported) {
+            CHECK(on_stats.hair_draws >= 1);
+            CHECK(on_stats.hair_strands > 0);
+            CHECK(on_stats.hair_kernel != CE_HAIR_KERNEL_AUTO);
+        } else {
+            CHECK(on_stats.hair_draws == 0);
+            CHECK(on_stats.hair_strands == 0);
+        }
+        if (off_pixels != NULL && on_pixels != NULL) {
+            int changed = pixel_diff_count(off_pixels, on_pixels, 320, 180, 8);
+            if (supported)
+                CHECK(changed > 50);
+            else
+                CHECK(changed == 0);
+        }
+
+        ce_renderer_set_hair_kernel(renderer, CE_HAIR_KERNEL_GENERIC);
+        CHECK(render_capture(renderer, scene, &camera, target, 320, 180, false, false,
+                             NULL, &generic_stats));
+        if (supported) {
+            CHECK(generic_stats.hair_draws >= 1);
+            CHECK(generic_stats.hair_strands > 0);
+            CHECK(generic_stats.hair_kernel == CE_HAIR_KERNEL_GENERIC);
+            CHECK(generic_stats.hair_specialized == 0);
+        }
+        ce_renderer_set_hair_kernel(renderer, CE_HAIR_KERNEL_AUTO);
+        free(off_pixels);
+        free(on_pixels);
+    }
+    ce_scene_destroy(scene);
+    ce_framebuffer_destroy(target);
+}
+
+static void test_hair_multi_draw(const test_rig *rig, ce_renderer *renderer)
+{
+    /* Regression: consecutive hair slots share the strand SSBO. Without a
+     * barrier after the ribbon draw, the later slot's compute dispatch can
+     * overwrite the buffer before the earlier slot draws, wrapping the later
+     * mesh's strands around the earlier mesh. Draw a capsule then a torus and
+     * verify the capsule half does not change when the torus hair is enabled. */
+    bool supported = gl_hair_context_supported();
+    ce_renderer_set_hair_kernel(renderer, CE_HAIR_KERNEL_AUTO);
+    ce_renderer_set_sun(renderer, ce_v3_make(0.35f, 0.80f, 0.45f),
+                        ce_color_rgb(1.0f, 0.92f, 0.82f), 1.25f);
+    ce_renderer_set_ambient(renderer, ce_color_rgb(0.32f, 0.40f, 0.52f),
+                            ce_color_rgb(0.12f, 0.12f, 0.14f));
+    ce_renderer_set_fog(renderer, ce_color_rgb(0.0f, 0.0f, 0.0f), 0.0f);
+    ce_renderer_set_height_fog(renderer, 0.0f, 0.0f);
+    ce_renderer_set_backdrop(renderer, ce_color_rgb(0.18f, 0.34f, 0.62f),
+                             ce_color_rgb(0.76f, 0.80f, 0.86f));
+
+    ce_framebuffer *target = ce_framebuffer_create(320, 180, true);
+    ce_scene *scene = ce_scene_create();
+    ce_mesh *capsule_mesh = ce_mesh_capsule(0.45f, 1.8f, 8, 18);
+    ce_mesh *torus_mesh = ce_mesh_torus(0.55f, 0.22f, 20, 10);
+    CHECK(target != NULL && scene != NULL && capsule_mesh != NULL && torus_mesh != NULL);
+    if (target != NULL && scene != NULL && capsule_mesh != NULL && torus_mesh != NULL) {
+        spawn_ground(scene, rig);
+        ce_material capsule_mat = ce_material_hair(ce_color_make(1.0f, 1.0f, 1.0f, 1.0f));
+        capsule_mat.tint = ce_v4_make(0.22f, 0.88f, 0.82f, 1.0f);
+        capsule_mat.hair.density = 600.0f;
+        capsule_mat.hair.length = 0.24f;
+        capsule_mat.hair.thickness = 0.014f;
+        capsule_mat.hair.taper = 0.85f;
+        capsule_mat.hair.clump = 0.50f;
+        capsule_mat.hair.frizz = 0.25f;
+        capsule_mat.hair.flow = 0.60f;
+        capsule_mat.hair.gravity = 0.70f;
+        capsule_mat.hair.wind_strength = 0.0f;
+        capsule_mat.hair.segments = 4;
+        capsule_mat.hair.seed = 4471u;
+        ce_material torus_mat = capsule_mat;
+        torus_mat.tint = ce_v4_make(0.68f, 0.55f, 0.92f, 1.0f);
+        torus_mat.hair.seed = 2089u;
+
+        ce_entity capsule = ce_scene_spawn(scene);
+        ce_scene_set_transform(scene, capsule, ce_v3_make(-1.15f, 1.15f, 0.0f),
+                               ce_v3_make(0.0f, 0.0f, 0.0f), ce_v3_make(1, 1, 1));
+        ce_scene_set_mesh(scene, capsule, capsule_mesh, &capsule_mat);
+        ce_scene_set_shadow_caster(scene, capsule, false);
+        ce_scene_set_name(scene, capsule, "hair capsule");
+
+        ce_entity torus = ce_scene_spawn(scene);
+        ce_scene_set_transform(scene, torus, ce_v3_make(1.15f, 1.15f, -0.05f),
+                               ce_v3_make(18.0f, 0.0f, 14.0f), ce_v3_make(1, 1, 1));
+        ce_scene_set_mesh(scene, torus, torus_mesh, &torus_mat);
+        ce_scene_set_shadow_caster(scene, torus, false);
+        ce_scene_set_name(scene, torus, "hair torus");
+
+        ce_camera camera = ce_camera_create(ce_v3_make(0.0f, 1.6f, 5.4f),
+                                            ce_v3_make(0.0f, 1.1f, 0.0f),
+                                            320.0f / 180.0f);
+        camera.fov_y_degrees = 44.0f;
+
+        ce_material capsule_off = capsule_mat;
+        capsule_off.hair_enabled = false;
+        ce_material torus_off = torus_mat;
+        torus_off.hair_enabled = false;
+
+        unsigned char *capsule_only = NULL;
+        unsigned char *both = NULL;
+        unsigned char *torus_only = NULL;
+        ce_render_stats both_stats;
+        memset(&both_stats, 0, sizeof(both_stats));
+
+        ce_scene_set_mesh(scene, capsule, capsule_mesh, &capsule_mat);
+        ce_scene_set_mesh(scene, torus, torus_mesh, &torus_off);
+        CHECK(render_capture(renderer, scene, &camera, target, 320, 180, false, false,
+                             &capsule_only, NULL));
+
+        ce_scene_set_mesh(scene, capsule, capsule_mesh, &capsule_mat);
+        ce_scene_set_mesh(scene, torus, torus_mesh, &torus_mat);
+        CHECK(render_capture(renderer, scene, &camera, target, 320, 180, false, false,
+                             &both, &both_stats));
+        if (supported)
+            CHECK(both_stats.hair_draws >= 2);
+        else
+            CHECK(both_stats.hair_draws == 0);
+
+        ce_scene_set_mesh(scene, capsule, capsule_mesh, &capsule_off);
+        ce_scene_set_mesh(scene, torus, torus_mesh, &torus_mat);
+        CHECK(render_capture(renderer, scene, &camera, target, 320, 180, false, false,
+                             &torus_only, NULL));
+
+        if (capsule_only != NULL && both != NULL && torus_only != NULL) {
+            int left_with_torus = pixel_diff_count_region(capsule_only, both, 320, 0, 0,
+                                                          160, 180, 8);
+            int left_no_capsule_hair = pixel_diff_count_region(capsule_only, torus_only,
+                                                               320, 0, 0, 160, 180, 8);
+            if (supported) {
+                CHECK(left_with_torus == 0);
+                CHECK(left_no_capsule_hair > 50);
+            } else {
+                CHECK(left_with_torus == 0);
+                CHECK(left_no_capsule_hair == 0);
+            }
+        }
+        free(capsule_only);
+        free(both);
+        free(torus_only);
+    }
+    ce_mesh_destroy(capsule_mesh);
+    ce_mesh_destroy(torus_mesh);
+    ce_scene_destroy(scene);
+    ce_framebuffer_destroy(target);
+}
+
 static void test_scene_features(const test_rig *rig, ce_renderer *renderer)
 {
     /* Procedural meshes. */
@@ -4418,6 +4662,162 @@ static void test_shader_prefabs(void)
     ce_texture_destroy(texture);
 }
 
+static bool shader_render_write_file(const char *path, const char *text)
+{
+    FILE *file = fopen(path, "wb");
+    if (file == NULL)
+        return false;
+    bool ok = fwrite(text, 1, strlen(text), file) == strlen(text);
+    if (fclose(file) != 0)
+        ok = false;
+    return ok;
+}
+
+static void test_shader_loader_gpu(void)
+{
+    CHECK(system("rm -rf /tmp/opencode/ce_shader_render && "
+                 "mkdir -p /tmp/opencode/ce_shader_render/main "
+                 "/tmp/opencode/ce_shader_render/inc") == 0);
+    const char *vert_path = "/tmp/opencode/ce_shader_render/main/basic.vert";
+    const char *frag_path = "/tmp/opencode/ce_shader_render/main/basic.frag";
+    const char *inc_path = "/tmp/opencode/ce_shader_render/inc/color.inc";
+    CHECK(shader_render_write_file(
+        vert_path,
+        "#version 330 core\n"
+        "out vec2 v_uv;\n"
+        "void main() {\n"
+        "    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n"
+        "    v_uv = p;\n"
+        "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+        "}\n"));
+    CHECK(shader_render_write_file(
+        frag_path,
+        "#version 330 core\n"
+        "#include \"color.inc\"\n"
+        "uniform float u_mix;\n"
+        "in vec2 v_uv;\n"
+        "out vec4 frag_color;\n"
+        "void main() { frag_color = vec4(mix(COLOR, vec3(0.0, 1.0, 0.0), u_mix), 1.0); }\n"));
+    CHECK(shader_render_write_file(inc_path, "const vec3 COLOR = vec3(1.0, 0.25, 0.0);\n"));
+
+    const char *include_dirs[1] = {"/tmp/opencode/ce_shader_render/inc"};
+    ce_shader_load_options options = ce_shader_load_options_default();
+    options.include_dirs = include_dirs;
+    options.include_dir_count = 1;
+
+    ce_shader *shader = ce_shader_load_ex(vert_path, frag_path, "loader_gpu", &options);
+    CHECK(shader != NULL);
+    if (shader == NULL)
+        return;
+
+    ce_framebuffer *target = ce_framebuffer_create(8, 8, false);
+    CHECK(target != NULL);
+    if (target == NULL) {
+        ce_shader_destroy(shader);
+        return;
+    }
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_CULL_FACE);
+    ce_framebuffer_bind(target);
+    glViewport(0, 0, 8, 8);
+
+    float r = 0.0f, g = 0.0f, b = 0.0f;
+    unsigned char pixels[8 * 8 * 4];
+    ce_shader_begin(shader);
+    ce_shader_set_float(shader, "u_mix", 0.0f);
+    CHECK(shader->uniform_count >= 1);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ce_draw_fullscreen(shader);
+    CHECK(ce_framebuffer_read_pixels(target, pixels));
+    sample_rgb(pixels, 8, 8, 4, 4, &r, &g, &b);
+    CHECK_NEAR(r, 1.0f, 0.03f);
+    CHECK_NEAR(g, 0.25f, 0.03f);
+    CHECK_NEAR(b, 0.0f, 0.03f);
+
+    /* A successful reload swaps the program and clears the uniform cache. */
+    CHECK(shader_render_write_file(inc_path, "const vec3 COLOR = vec3(0.0, 0.5, 1.0);\n"));
+    CHECK(ce_shader_reload(shader, vert_path, frag_path, &options));
+    CHECK(shader->uniform_count == 0);
+    ce_shader_begin(shader);
+    ce_shader_set_float(shader, "u_mix", 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ce_draw_fullscreen(shader);
+    CHECK(ce_framebuffer_read_pixels(target, pixels));
+    sample_rgb(pixels, 8, 8, 4, 4, &r, &g, &b);
+    CHECK_NEAR(r, 0.0f, 0.03f);
+    CHECK_NEAR(g, 0.5f, 0.03f);
+    CHECK_NEAR(b, 1.0f, 0.03f);
+
+    /* A failed reload keeps the previous program and uniform cache. The
+     * expected error logs are silenced so they do not count as test errors. */
+    ce_log_set_callback(silent_test_log, NULL);
+    const char *broken_path = "/tmp/opencode/ce_shader_render/main/broken.frag";
+    CHECK(shader_render_write_file(
+        broken_path, "#version 330 core\nthis is not valid glsl;\n"));
+    ce_shader_begin(shader);
+    ce_shader_set_float(shader, "u_mix", 0.0f);
+    int cached = shader->uniform_count;
+    CHECK(!ce_shader_reload(shader, vert_path, broken_path, &options));
+    CHECK(shader->uniform_count == cached);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ce_draw_fullscreen(shader);
+    CHECK(ce_framebuffer_read_pixels(target, pixels));
+    sample_rgb(pixels, 8, 8, 4, 4, &r, &g, &b);
+    CHECK_NEAR(r, 0.0f, 0.03f);
+    CHECK_NEAR(g, 0.5f, 0.03f);
+    CHECK_NEAR(b, 1.0f, 0.03f);
+    CHECK(!ce_shader_reload(NULL, vert_path, frag_path, &options));
+    ce_shader_destroy(shader);
+
+    /* Default-named load with a same-directory include. */
+    CHECK(shader_render_write_file(
+        "/tmp/opencode/ce_shader_render/main/local.inc",
+        "const vec3 COLOR = vec3(0.25, 0.5, 0.75);\n"));
+    CHECK(shader_render_write_file(
+        "/tmp/opencode/ce_shader_render/main/plain.frag",
+        "#version 330 core\n#include \"local.inc\"\n"
+        "in vec2 v_uv;\nout vec4 frag_color;\n"
+        "void main() { frag_color = vec4(COLOR, 1.0); }\n"));
+    ce_shader *plain = ce_shader_load(vert_path, "/tmp/opencode/ce_shader_render/main/plain.frag",
+                                      NULL);
+    CHECK(plain != NULL);
+    if (plain != NULL) {
+        glClear(GL_COLOR_BUFFER_BIT);
+        ce_draw_fullscreen(plain);
+        CHECK(ce_framebuffer_read_pixels(target, pixels));
+        sample_rgb(pixels, 8, 8, 4, 4, &r, &g, &b);
+        CHECK_NEAR(r, 0.25f, 0.03f);
+        CHECK_NEAR(g, 0.5f, 0.03f);
+        CHECK_NEAR(b, 0.75f, 0.03f);
+        ce_shader_destroy(plain);
+    }
+
+    /* Runtime loading rejects HLSL and missing files. */
+    CHECK(shader_render_write_file(
+        "/tmp/opencode/ce_shader_render/main/hlsl.vert",
+        "float4 main(float3 p : POSITION) : SV_Position { return float4(p, 1.0); }\n"));
+    CHECK(shader_render_write_file(
+        "/tmp/opencode/ce_shader_render/main/hlsl.frag",
+        "float4 main() : SV_Target { return float4(1.0, 0.0, 0.0, 1.0); }\n"));
+    CHECK(ce_shader_load("/tmp/opencode/ce_shader_render/main/hlsl.vert",
+                         "/tmp/opencode/ce_shader_render/main/hlsl.frag", NULL) == NULL);
+    ce_shader_load_options hlsl_options = ce_shader_load_options_default();
+    hlsl_options.language = CE_SHADER_LANGUAGE_HLSL;
+    CHECK(ce_shader_load_ex(vert_path, frag_path, NULL, &hlsl_options) == NULL);
+    CHECK(ce_shader_load("/tmp/opencode/ce_shader_render/main/missing.vert",
+                         frag_path, NULL) == NULL);
+    ce_log_set_callback(test_log, NULL);
+
+    ce_framebuffer_bind_default();
+    glViewport(0, 0, 320, 180);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_CULL_FACE);
+    ce_framebuffer_destroy(target);
+}
+
 static void test_benchmark(ce_renderer *renderer, ce_scene *stress,
                            ce_camera *camera)
 {
@@ -4471,6 +4871,188 @@ static void test_benchmark(ce_renderer *renderer, ce_scene *stress,
     ce_framebuffer_destroy(target);
 }
 
+
+static void test_voxel_gpu_meshing(void)
+{
+    ce_voxel_gpu_mesher *mesher = ce_voxel_gpu_mesher_create();
+    CHECK(mesher != NULL);
+    if (mesher == NULL)
+        return;
+    CHECK(ce_voxel_gpu_mesher_valid(mesher));
+
+    /* A 4 x 1 x 3 solid box under greedy meshing becomes six rectangles
+     * (36 indices), one per face direction, instead of 38 exposed-cell faces. */
+    ce_voxel_world_desc desc = ce_voxel_world_desc_default();
+    desc.voxel_size = 0.5f;
+    desc.view_radius = 0;
+    desc.min_chunk_y = 0;
+    desc.max_chunk_y = 0;
+    ce_voxel_world *world = ce_voxel_world_create(&desc);
+    CHECK(world != NULL);
+    if (world != NULL) {
+        ce_voxel_chunk *chunk = ce_voxel_world_ensure_chunk(world, 0, 0, 0);
+        CHECK(chunk != NULL && ce_voxel_world_dirty_count(world) == 1);
+        for (int z = 3; z < 6; ++z)
+            for (int y = 4; y < 5; ++y)
+                for (int x = 2; x < 6; ++x)
+                    CHECK(ce_voxel_chunk_set(chunk, x, y, z, 1u));
+
+        ce_mesh *mesh = ce_voxel_world_gpu_mesh_chunk(world, mesher, 0, 0, 0);
+        CHECK(mesh != NULL);
+        CHECK(ce_voxel_world_dirty_count(world) == 0);
+        CHECK(ce_voxel_world_chunk_mesh(world, 0, 0, 0) == mesh);
+        if (mesh != NULL) {
+            CHECK(ce_mesh_index_count(mesh) == 36);
+            int vertex_count = (ce_mesh_index_count(mesh) / 6) * 4;
+            int index_count = ce_mesh_index_count(mesh);
+            ce_vertex *vertices =
+                (ce_vertex *)malloc((size_t)vertex_count * sizeof(ce_vertex));
+            uint32_t *indices =
+                (uint32_t *)malloc((size_t)index_count * sizeof(uint32_t));
+            CHECK(vertices != NULL && indices != NULL);
+            if (vertices != NULL && indices != NULL) {
+                glBindBuffer(GL_COPY_READ_BUFFER, mesh->vbo);
+                glGetBufferSubData(GL_COPY_READ_BUFFER, 0,
+                                   (GLsizeiptr)((size_t)vertex_count *
+                                                sizeof(ce_vertex)),
+                                   vertices);
+                glBindBuffer(GL_COPY_READ_BUFFER, mesh->ibo);
+                glGetBufferSubData(GL_COPY_READ_BUFFER, 0,
+                                   (GLsizeiptr)((size_t)index_count *
+                                                sizeof(uint32_t)),
+                                   indices);
+                CHECK(glGetError() == GL_NO_ERROR);
+
+                int normal_count[6] = {0, 0, 0, 0, 0, 0};
+                bool geometry_ok = true;
+                bool uv_ok = true;
+                float top_min_u = 1e9f, top_max_u = -1e9f;
+                float top_min_v = 1e9f, top_max_v = -1e9f;
+                for (int i = 0; i < vertex_count; ++i) {
+                    ce_vertex v = vertices[i];
+                    if (v.position.x < 1.0f - 1e-5f || v.position.x > 3.0f + 1e-5f ||
+                        v.position.y < 2.0f - 1e-5f || v.position.y > 2.5f + 1e-5f ||
+                        v.position.z < 1.5f - 1e-5f || v.position.z > 3.0f + 1e-5f)
+                        geometry_ok = false;
+                    int axis = -1;
+                    int sign = 0;
+                    if (fabsf(fabsf(v.normal.x) - 1.0f) < 1e-5f) {
+                        axis = 0;
+                        sign = v.normal.x > 0.0f ? 1 : -1;
+                    } else if (fabsf(fabsf(v.normal.y) - 1.0f) < 1e-5f) {
+                        axis = 1;
+                        sign = v.normal.y > 0.0f ? 1 : -1;
+                    } else if (fabsf(fabsf(v.normal.z) - 1.0f) < 1e-5f) {
+                        axis = 2;
+                        sign = v.normal.z > 0.0f ? 1 : -1;
+                    } else {
+                        geometry_ok = false;
+                    }
+                    if (axis >= 0) {
+                        normal_count[axis * 2 + (sign > 0 ? 1 : 0)]++;
+                        if (axis == 1 && sign > 0) {
+                            top_min_u = ce_minf(top_min_u, v.uv.x);
+                            top_max_u = ce_maxf(top_max_u, v.uv.x);
+                            top_min_v = ce_minf(top_min_v, v.uv.y);
+                            top_max_v = ce_maxf(top_max_v, v.uv.y);
+                        }
+                    }
+                }
+                CHECK(geometry_ok);
+                for (int i = 0; i < 6; ++i)
+                    CHECK(normal_count[i] == 4);
+                CHECK(nearly((top_max_u - top_min_u) * (top_max_v - top_min_v), 12.0f,
+                             1e-4f));
+                bool winding_ok = true;
+                for (int i = 0; i + 2 < index_count; i += 3) {
+                    ce_vertex a = vertices[indices[i]];
+                    ce_vertex b = vertices[indices[i + 1]];
+                    ce_vertex c = vertices[indices[i + 2]];
+                    ce_v3 cross = ce_v3_cross(ce_v3_sub(b.position, a.position),
+                                              ce_v3_sub(c.position, a.position));
+                    if (ce_v3_dot(cross, a.normal) <= 1e-6f)
+                        winding_ok = false;
+                }
+                CHECK(winding_ok);
+                CHECK(uv_ok);
+            }
+            free(vertices);
+            free(indices);
+        }
+    }
+    ce_voxel_world_destroy(world);
+
+    /* Neighbour halo: two fully solid adjacent chunks cull the shared face,
+     * and a boundary edit dirties both chunks so both seams rebuild. */
+    ce_voxel_world_desc seam_desc = ce_voxel_world_desc_default();
+    seam_desc.voxel_size = 1.0f;
+    seam_desc.view_radius = 1;
+    seam_desc.min_chunk_y = 0;
+    seam_desc.max_chunk_y = 0;
+    ce_voxel_world *seams = ce_voxel_world_create(&seam_desc);
+    CHECK(seams != NULL);
+    if (seams != NULL) {
+        ce_voxel_chunk *west = ce_voxel_world_ensure_chunk(seams, 0, 0, 0);
+        ce_voxel_chunk *east = ce_voxel_world_ensure_chunk(seams, 1, 0, 0);
+        CHECK(west != NULL && east != NULL);
+        if (west != NULL && east != NULL) {
+            ce_voxel_chunk_fill(west, 2u);
+            ce_voxel_chunk_fill(east, 2u);
+            CHECK(ce_voxel_world_sync_meshes(seams, mesher, 0) == 2);
+            CHECK(ce_voxel_world_dirty_count(seams) == 0);
+            ce_mesh *west_mesh = ce_voxel_world_chunk_mesh(seams, 0, 0, 0);
+            ce_mesh *east_mesh = ce_voxel_world_chunk_mesh(seams, 1, 0, 0);
+            CHECK(west_mesh != NULL && east_mesh != NULL);
+            if (west_mesh != NULL && east_mesh != NULL) {
+                CHECK(ce_mesh_index_count(west_mesh) == 30);
+                CHECK(ce_mesh_index_count(east_mesh) == 30);
+                CHECK(west_mesh->bounding_min.x == 0.0f &&
+                      west_mesh->bounding_max.x == 16.0f);
+                CHECK(east_mesh->bounding_min.x == 0.0f &&
+                      east_mesh->bounding_max.x == 16.0f);
+            }
+            ce_v3 east_origin = ce_voxel_chunk_origin(east);
+            CHECK(nearly(east_origin.x, 16.0f, 1e-5f));
+
+            CHECK(ce_voxel_world_set(seams, 15, 8, 8, CE_VOXEL_EMPTY));
+            CHECK(ce_voxel_world_dirty_count(seams) == 2);
+            CHECK(ce_voxel_world_sync_meshes(seams, mesher, 0) == 2);
+            CHECK(ce_voxel_world_dirty_count(seams) == 0);
+            west_mesh = ce_voxel_world_chunk_mesh(seams, 0, 0, 0);
+            east_mesh = ce_voxel_world_chunk_mesh(seams, 1, 0, 0);
+            CHECK(west_mesh != NULL && east_mesh != NULL);
+            if (west_mesh != NULL)
+                CHECK(ce_mesh_index_count(west_mesh) > 30);
+            if (east_mesh != NULL)
+                CHECK(ce_mesh_index_count(east_mesh) > 30);
+
+            CHECK(ce_voxel_world_update(seams, ce_v3_make(1000.0f, 0.0f, 0.0f), 0) ==
+                  5);
+            CHECK(ce_voxel_world_find_chunk(seams, 0, 0, 0) == NULL);
+            CHECK(ce_voxel_world_find_chunk(seams, 1, 0, 0) == NULL);
+            ce_voxel_world_stats stats;
+            ce_voxel_world_get_stats(seams, &stats);
+            CHECK(stats.evicted_chunks == 2 && stats.resident_chunks == 5);
+        }
+    }
+    ce_voxel_world_destroy(seams);
+
+    /* Empty chunks still clear their dirty flag without stopping sync. */
+    ce_voxel_world *empty_world = ce_voxel_world_create(&desc);
+    CHECK(empty_world != NULL);
+    if (empty_world != NULL) {
+        CHECK(ce_voxel_world_ensure_chunk(empty_world, 0, 0, 0) != NULL);
+        CHECK(ce_voxel_world_dirty_count(empty_world) == 1);
+        CHECK(ce_voxel_world_sync_meshes(empty_world, mesher, 0) == 1);
+        CHECK(ce_voxel_world_dirty_count(empty_world) == 0);
+        CHECK(ce_voxel_world_chunk_mesh(empty_world, 0, 0, 0) == NULL);
+    }
+    ce_voxel_world_destroy(empty_world);
+    ce_voxel_gpu_mesher_destroy(mesher);
+}
+
+#include "render_test_lod.c"
+
 int main(void)
 {
     ce_log_set_callback(test_log, NULL);
@@ -4501,6 +5083,7 @@ int main(void)
         return 1;
     }
 
+    test_voxel_gpu_meshing();
     test_shadow_fit(&rig);
     test_pixel_shadows(&rig, renderer);
     test_alpha_shadows(&rig, renderer);
@@ -4532,7 +5115,11 @@ int main(void)
         test_batcher_primitives(renderer);
         test_post_fx(&rig, renderer);
         test_shader_prefabs();
+        test_shader_loader_gpu();
+        test_hair_strands(&rig, renderer);
+        test_hair_multi_draw(&rig, renderer);
         test_scene_features(&rig, renderer);
+        test_lod_renderer(&rig, renderer);
         test_quality_settings();
         test_quality_stack(&rig, renderer);
         test_benchmark(renderer, stress, &stress_camera);

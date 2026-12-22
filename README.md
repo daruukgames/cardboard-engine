@@ -7,8 +7,8 @@ included demo is a cardboard-box diorama rendered with kraft-paper textures, a
 forward lit renderer, an optional in-house ray tracer with dedicated GCN 5.1,
 Cyan Skillfish (PS5/RDNA2) and experimental TeraScale 3 kernels plus a CPU
 fallback, a real-time directional shadow map, a raymarched volumetric cloud
-layer, one-bounce global illumination, an FXAA post pass with optional lens
-effects, a CPU particle system and a bitmap-font HUD.
+layer, one-bounce global illumination, a GPU hair strand system, an FXAA post
+pass with optional lens effects, a CPU particle system and a bitmap-font HUD.
 
 ![Cardboard Engine demo](docs/screenshot.jpg)
 
@@ -34,7 +34,10 @@ effects, a CPU particle system and a bitmap-font HUD.
   hierarchical active flag (`ce_scene_set_active`) that pauses motion and skips
   invisible/inactive entities in rendering, raycasts and overlap tests, plus
   `ce_scene_clone()`, recursive `ce_scene_despawn_recursive()` and
-  `ce_scene_set_parent_keep_world()`.
+  `ce_scene_set_parent_keep_world()`. Mesh entities can carry up to four
+  distance-based LOD levels (`ce_scene_set_lod()` / `ce_scene_lod_select()`)
+  with threshold hysteresis; the renderer picks the level per frame while
+  bounds and picking keep using the base mesh.
 - **Easing and tweens**: 34 easing curves (quad, cubic, quart, quint, sine,
   expo, circ, smoothstep, back, bounce, elastic and step, with in/out/in-out
   variants), curve names and name lookup, mirroring, lerp helpers, a reusable
@@ -46,16 +49,17 @@ effects, a CPU particle system and a bitmap-font HUD.
   interpolation and swap-remove expiry. Attach a system to the scene and the
   renderer draws its live particles as soft camera-facing billboards after
   transparent geometry.
-- **Physics**: a lightweight fixed-timestep rigid-body world for spheres and
-  boxes with a ground plane, gravity, restitution, friction, linear damping,
-  position correction, impulse helpers, contact callbacks and optional binding
-  of bodies to scene entities (positions are written back each step).
-- **2D physics**: a separate impulse-based 2D world (`ce_physics2d_*`) for
-  circles and oriented boxes with static, dynamic and kinematic bodies, layers
-  and masks, friction, restitution, torque/angular velocity, positional
-  correction, contact and sensor enter/exit callbacks, force/torque/impulse
-  helpers, raycast and circle/box overlap queries, and pin, distance and
-  spring joints (up to 1024 bodies and 128 joints per world).
+- **Physics**: a lightweight fixed-timestep rigid-body world for spheres,
+  oriented boxes, capsules, convex point sets and static triangle-mesh
+  colliders (`CE_BODY_MESH`) with a ground plane, gravity, restitution,
+  friction, linear damping, position correction, impulse helpers, runtime-only
+  joints, trigger volumes, collision layers/masks, contact callbacks and
+  optional binding of bodies to scene entities (positions are written back
+  each step). Mesh colliders are copied on creation (up to 65,536 vertices and
+  196,608 indices), are solid and static-only, and work with dynamic bodies,
+  the character controller, raycasts and overlap queries. World queries include
+  a raycast and sphere/box overlap tests with layer-mask filtering, and a
+  kinematic capsule character controller has configurable collision filters.
 - **Keyframe animation**: clips made of position/rotation/scale/custom (0–7)
   tracks with step, linear and Catmull-Rom smooth interpolation, sorted keys,
   timeline events, and a player with play/pause/resume/stop/seek, looping,
@@ -64,6 +68,11 @@ effects, a CPU particle system and a bitmap-font HUD.
   across keyboard keys, mouse buttons, gamepad buttons, triggers and analog
   axes, with per-binding scale, deadzones and `down` / `pressed` / `released` /
   analog value queries so gameplay code never touches raw device state.
+  Bindings can be inspected, replaced, removed and rebound with conflict
+  detection (`ce_input_map_binding_at()`, `ce_input_map_find_conflict()`,
+  `ce_input_map_rebind()`), and the whole map (actions, bindings, deadzones,
+  haptics and trigger feedback) serializes to text and saves/loads atomically
+  (`ce_input_map_serialize()`, `ce_input_map_save()`, `ce_input_map_load()`).
 - **Timers and scheduler**: one-shot `after`, repeating `every`, finite
   `repeat` (fires N times) and random-range timers, group tags with
   `ce_scheduler_cancel_tag()`, pause/resume, existence/remaining/total-fired
@@ -120,6 +129,15 @@ effects, a CPU particle system and a bitmap-font HUD.
   immediately and can be adjusted per draw. `ce_shader_prefab_source_language()`
   reports `CE_SHADER_LANGUAGE_HLSL`, and `ce_shader_language_*` helpers name,
   detect and map extensions for HLSL/GLSL/Cg sources.
+- **Shader loading**: `ce_shader_load()` / `ce_shader_load_ex()` read a
+  vertex/fragment pair from disk and compile a GLSL program, expanding
+  recursive quoted `#include "file"` directives (including-file directory
+  first, then optional `include_dirs`), honoring `#pragma once`, and
+  normalizing UTF-8 BOM and CRLF line endings. `ce_shader_reload()` compiles
+  the replacement before swapping it in, so a failed reload keeps the
+  previous program active. `ce_shader_sources_load()` exposes preprocessed
+  sources and detects HLSL/GLSL/Cg pairs; runtime compilation is GLSL-only,
+  with HLSL/Cg translated by `tools/hlsl2glsl.py`.
 - **Scripting**: Python 3.14 scripting on desktop through embedded CPython
   (`ce_pyscript_*`, sandboxed builtins, numeric host callbacks and error
   line/message reporting), plus Pypperoni-style ahead-of-time `.pyce` blobs
@@ -145,6 +163,17 @@ effects, a CPU particle system and a bitmap-font HUD.
   matrices, exposure / contrast / saturation grading with optional Reinhard,
   ACES and AgX tone mapping, analytical height fog, instanced draws, and
   RGBA8/RGBA16F framebuffers with optional depth, stencil and multisampling.
+- **GPU hair strands (RC6)**: `ce_material_hair()` grows GPU-compute hair
+  ribbons on any opaque mesh in the forward pass, with per-strand variation,
+  clumping, flow, frizz, gravity and wind driven by `ce_hair_settings`
+  (`density`, `length`, `thickness`, `taper`, `segments` and more). Roots are
+  sampled by triangle area from a per-mesh CDF and shaded with Kajiya-Kay-style
+  tangent lighting, directional shadow-map reception up to four point lights,
+  and fog. 22 compute kernels cover generic, AMD, NVIDIA and PS5 GPUs with AUTO
+  detection and generic fallback; stats report `hair_draws`, `hair_strands`,
+  `hair_kernel` and `hair_specialized`. Hair is forward-only (ignored by the
+  ray-traced path and not cast into shadows/reflections). See
+  [docs/rendering.md](docs/rendering.md#gpu-hair-strands).
 - **Water**: `ce_material_water()` enables a dedicated forward water shader on
   any plane with a `+Y` normal. Seven analytic wave trains displace subdivided
   `ce_mesh_plane_grid()` surfaces and drive chromatic refraction, Fresnel sky
@@ -174,6 +203,20 @@ effects, a CPU particle system and a bitmap-font HUD.
   mesh (top, bed-following underside and shoreline/boundary walls) sized for
   `ce_material_water()`. The `cardboard_sdf_terrain` demo cycles
   presets and seeds on a lit diorama with generated lakes.
+- **Voxel grids and streaming**: dense bounded 3D grids of 16-bit block ids
+  (`ce_voxel_*`, id 0 is air) with world/cell conversion, box and world-space
+  sphere fills, deterministic fBm terrain filling, Amanatides-Woo DDA raycasts
+  reporting the entered cell and face normal, face-culled mesh extraction with
+  outward normals and 0..1 face UVs (`ce_voxel_extract_mesh()` for CPU data,
+  `ce_voxel_create_mesh()` for a GPU mesh), world-space AABB overlap checks and
+  axis-separated swept AABB movement (X, Z, Y). Dense grids are capped at 1024
+  cells per axis and 16,777,216 cells total. Sparse `ce_voxel_world_*` chunk
+  streaming loads/evicts 16 x 16 x 16 chunks around a focus with a circular XZ
+  view radius, fixed vertical chunk range, nearest-first budgeted loading,
+  optional generator callbacks and seam dirty tracking. `ce_voxel_gpu_mesher_*`
+  runs one portable GLSL compute greedy-meshing kernel (no architecture-specific
+  variants) with neighbour halos for seamless chunk borders and writes
+  chunk-local greedy meshes. See [docs/voxel.md](docs/voxel.md).
 - **2D overlay**: batched sprites, lines, triangles, circles and circle
   outlines, rounded rectangles, filled polygons, arcs, dashed lines, gradient
   rectangles, progress bars, screen-space images/texture regions (including
@@ -182,27 +225,14 @@ effects, a CPU particle system and a bitmap-font HUD.
   (`ce_batcher_text_wrapped()` / `ce_batcher_text_wrap_height()`). A nested
   scissor clip stack (`ce_batcher_push_clip()` / `ce_batcher_pop_clip()`)
   clips subsequent primitives. No font assets required.
-- **2D gameplay**: a world-space navigation grid with A* pathfinding, cost
-  cells, 4/8-way movement, corner-cut prevention, rectangle/disc/segment
-  blockers, line-of-sight checks and smoothed paths (`ce_navgrid_*`); a Y-down
-  2D camera with zoom, rotation, view/projection matrices, visibility tests,
-  deadzone follow, bounds clamping, zoom limits, smooth zoom follow,
-  zoom-to-fit, focus/zoom-around-point, lookahead follow, parallax transforms,
-  pixel snapping, direction/view-size helpers and deterministic trauma shake
-  (`ce_camera2d_*`); a flagged tilemap with solid cells, swept AABB
-  collision and camera-culled batcher drawing (`ce_tilemap_*`); and the
-  `ce_physics2d_*` 2D rigid-body world described above.
-- **AI and navigation**: a typed fixed-capacity blackboard (`ce_blackboard_*`,
-  128 entries for floats, ints, bools, vec2, vec3 and strings); a
+- **AI and behavior**: a typed fixed-capacity blackboard (`ce_blackboard_*`,
+  128 entries for floats, ints, bools, vec2, vec3 and strings), a
   handle-indexed behavior-tree runtime (`ce_bt_*`, 256 nodes with sequence,
   selector, parallel, invert, repeat, retry, cooldown, timeout, force
-  success/failure decorators and callback conditions/actions); 2D steering
-  agents with seek/flee/arrive/pursue/evade, deterministic wander,
-  layer/mask-filtered neighbours, separation/alignment/cohesion crowds, circle
-  obstacle avoidance, path following and force integration (`ce_steering_*`);
-  and Dijkstra flow fields over the navigation grid
-  (`ce_navgrid_build_flow_field()` and helpers) so groups can share one goal.
-  See [docs/ai.md](docs/ai.md).
+  success/failure decorators and callback conditions/actions) and a 3D
+  waypoint navigation graph (`ce_navgraph_*`, 256 nodes and 1024 directed
+  edges with A* pathfinding and nearest-node lookup). See
+  [docs/ai.md](docs/ai.md).
 - **Cards, inventories and saves (RC5)**: a card-game model with a card
   library (128 definitions) and decks of up to 8 named piles (256 cards each),
   top-last piles with library validation, draw/move/matching helpers and a
@@ -213,13 +243,6 @@ effects, a CPU particle system and a bitmap-font HUD.
   CRC32-checksummed save-slot container with a 280-byte little-endian header,
   atomic write-then-rename files (`<slot>.cesav`), corrupt-file rejection and
   newest-first slot listing (`ce_savegame_*`).
-- **Sprite-sheet animation and 2D spatial hash (RC5)**: equal-grid sprite
-  sheets with UV lookups; clips of up to 64 frames with per-frame durations,
-  looping or one-shot playback and up to 16 named frame-entry events; a
-  player with play/pause/resume/stop, clamping seek, speed control and
-  event-counting update (`ce_sprite_*`); and a bounded XY spatial hash for up
-  to 4096 AABB items and 16384 cells with upsert/remove, boundary folding and
-  deduplicated, id-sorted point, box and circle queries (`ce_spatial2d_*`).
 - **Developer tooling**: an in-game console with commands, typed cvars,
   quotes/escapes, output log, history, completion and batcher drawing
   (`ce_console_*`); a named event bus with immediate/queued/delayed dispatch,
@@ -284,8 +307,10 @@ effects, a CPU particle system and a bitmap-font HUD.
   animation clips by name. A named `ce_resource_registry` binds meshes,
   textures and materials so files stay small and portable. Loading validates
   the whole document and runtime before touching the scene, so failed loads
-  leave the scene and runtime intact; instanced batches are runtime GPU state
-  and are rejected on save.
+  leave the scene and runtime intact. Version 3 documents also store CPU
+  instance transforms (`"instances": {"mesh", "transforms"}`), materials carry
+  their hair settings, and physics bodies persist collision layers/masks;
+  static mesh colliders remain runtime-only.
 - **Assets on demand**: box, plane, sphere, cylinder, cone, torus, capsule and
   disc meshes; checker, kraft paper, gradient, tileable noise, cellular (Worley)
   and radial glow textures generated on the CPU; TGA/PNG texture loading and
@@ -322,6 +347,8 @@ checked-in code generators.
 ./cebs run demo     # opens the demo at 1600x900
 ./cebs run clouds   # opens the standalone on-screen cloud viewer
 ./cebs run water    # opens the on-screen water shader demo
+./cebs run hair     # opens the GPU hair strand demo (1-4 kernels)
+./cebs run hair-capture  # renders build/hair_capture.png without opening a window
 ./cebs run sdf-terrain  # opens the procedural SDF terrain demo (1-4 presets, R reseed)
 ./cebs run raytrace # opens the ray-tracing demo with RTGI enabled
 ./cebs test         # host unit tests plus hidden-window render regression tests
@@ -550,6 +577,15 @@ PNG with a `.png` suffix), `--size WxH`, `--frames N`, `--time SECONDS`,
 ./build/cardboard_water --capture water.png --size 1280x720 --frames 3
 ```
 
+`./cebs run hair` opens [`examples/hair_demo`](examples/hair_demo/main.c), a
+coral sphere, teal capsule and lavender torus covered in dense GPU-grown hair
+plus a small amber box on a checker-tiled ground plane. Drag to orbit, wheel to
+zoom, press `1`–`4` to cycle requested kernels (AUTO, GENERIC and two
+specialized kernels), `H` to toggle the HUD and Escape to quit.
+`./cebs run hair-capture` renders `build/hair_capture.png`; the binary also
+accepts `--capture PATH`, `--size WxH`, `--frames N`, `--time SECONDS`,
+`--hidden`, `--no-post` and `--msaa N`.
+
 Ray tracing is opt-in and off by default:
 
 ```c
@@ -677,7 +713,7 @@ The gameplay modules are portable C11 with no OpenGL dependency, so they can
 be unit-tested on the host and reused on PS5:
 
 ```c
-/* Physics: fixed 60 Hz steps, spheres and boxes, optional ground plane. */
+/* Physics: fixed 60 Hz steps, rigid bodies, optional ground plane. */
 ce_physics *world = ce_physics_create();
 ce_physics_set_ground(world, true, 0.0f);
 ce_physics_body_desc body = ce_physics_body_desc_default();
@@ -738,24 +774,6 @@ ce_audio_fx_params delay = ce_audio_fx_params_default(CE_AUDIO_FX_DELAY);
 ce_audio_mixer_effect_add(mixer, CE_AUDIO_BUS_MASTER, CE_AUDIO_FX_LIMITER, NULL);
 ce_audio_mixer_effect_add(mixer, custom, CE_AUDIO_FX_DELAY, &delay);
 
-/* 2D physics: circles and oriented boxes, sensors, queries and joints. */
-ce_physics2d *world2d = ce_physics2d_create();
-ce_physics2d_body_desc floor = ce_physics2d_body_desc_default();
-floor.type = CE_PHYSICS2D_STATIC;
-floor.shape = CE_PHYSICS2D_BOX;
-floor.half_extents = ce_v2_make(10.0f, 0.5f);
-floor.position = ce_v2_make(0.0f, -0.5f);
-int floor_id = ce_physics2d_add_body(world2d, &floor);
-ce_physics2d_body_desc player = ce_physics2d_body_desc_default();
-player.radius = 0.4f;
-player.position = ce_v2_make(0.0f, 3.0f);
-int player_id = ce_physics2d_add_body(world2d, &player);
-ce_physics2d_hit hit;
-ce_physics2d_raycast(world2d, ce_v2_make(0, 3), ce_v2_make(0, -1), 10.0f,
-                     0xFFFFFFFFu, false, &hit);
-ce_physics2d_step(world2d, dt);              /* dt clamped to 0..0.1 s */
-(void)floor_id; (void)player_id;
-
 /* Networking: simulator for tests/offline, UDP when sim is NULL. */
 ce_netsim *sim = ce_netsim_create(1234u);
 ce_net_node *server_node = ce_net_node_create(sim, "server", on_event, NULL);
@@ -767,7 +785,7 @@ ce_net_node_poll(server_node, dt);
 ce_net_node_poll(client_node, dt);
 ce_netsim_advance(sim, dt);
 
-/* AI: typed blackboard, behavior tree, steering and a navgrid flow field. */
+/* AI: typed blackboard and a behavior tree. */
 ce_blackboard *board = ce_blackboard_create();
 ce_blackboard_set_float(board, "speed", 2.5f);
 ce_bt *bt = ce_bt_create(board);
@@ -776,37 +794,25 @@ int move = ce_bt_add_node(bt, CE_BT_ACTION, "move");
 ce_bt_add_child(bt, root, move);
 ce_bt_set_action(bt, move, patrol_action, patrol_state);
 ce_bt_status ai_status = ce_bt_tick(bt, dt);
-
-ce_steering *steering = ce_steering_create();
-ce_steering_agent_desc agent_desc = ce_steering_agent_desc_default();
-agent_desc.wander_seed = 1234u;
-int agent = ce_steering_add_agent(steering, &agent_desc);
-ce_v2 seek = ce_steering_seek(steering, agent, ce_v2_make(10.0f, 0.0f));
-ce_steering_crowd_desc crowd = ce_steering_crowd_desc_default();
-int neighbors = 0;
-ce_v2 group = ce_steering_crowd(steering, agent, &crowd, &neighbors);
-ce_steering_apply(steering, agent, ce_v2_make(seek.x + group.x, seek.y + group.y), dt);
-
-ce_navgrid_build_flow_field(navgrid, ce_v2_make(42.0f, 18.0f));
-ce_v2 flow_dir;
-if (ce_navgrid_flow_direction(navgrid, agent_pos, &flow_dir)) {
-    ce_steering_apply(steering, agent,
-                      ce_v2_make(flow_dir.x * 8.0f, flow_dir.y * 8.0f), dt);
-}
-(void)ai_status; (void)neighbors;
+(void)ai_status;
 ```
 
 `ce_physics_update()` advances a fixed-timestep accumulator (with a substep
 cap) and writes the interpolated body positions back to bound entities. Bodies
-are spheres or oriented boxes; collisions include sphere–sphere, sphere–box,
-box–box and ground contacts, resolved with impulses (restitution and Coulomb
-friction) plus positional correction. Triggers are not simulated as sensors
-yet, and there is no shape rotation integration beyond the transform you set.
+are spheres, oriented boxes, capsules or convex point sets; collisions include
+sphere, box, capsule and convex pairs plus ground contacts, resolved with
+impulses (restitution and Coulomb friction) plus positional correction.
+Trigger bodies are non-solid sensors that report enter/exit events through the
+trigger callback. Each body has a collision `layer` and `mask` (defaults `1`
+and `0xFFFFFFFF`): two bodies interact when both `(a.layer & b.mask)` and
+`(b.layer & a.mask)` are non-zero. `ce_physics_raycast()` and the
+`ce_physics_overlap_sphere()` / `ce_physics_overlap_box()` queries inspect
+solid bodies only, filtering by layer mask; the ground plane counts as layer 1.
+The capsule character controller also honours its layer/mask filter (set at
+creation or with `ce_character_controller_set_filter()`). Shape rotation
+integration is limited to what you set on the transform.
 
-`ce_physics2d_step()` clamps its timestep to 0..0.1 s, applies gravity and
-accumulated forces, solves contacts and joints with sequential impulses, then
-integrates positions and emits sensor enter/exit edges. Bodies and joints are
-runtime-only handles owned by the world. The job pool never blocks the caller
+The job pool never blocks the caller
 of `ce_jobs_run()`; deferred calls run on whichever thread calls
 `ce_jobs_flush_deferred()`. The networking stack is driven by per-frame
 `ce_net_node_poll()` calls, with `ce_netsim_advance()` moving simulated time,
@@ -817,13 +823,11 @@ The AI helpers are runtime-only state. `ce_blackboard_*` stores up to 128 typed
 entries in insertion order; getters fail on a type mismatch and strings are
 truncated to 127 bytes. Behavior trees use handle-indexed nodes (256 maximum,
 16 children each), tick from the root with a `dt` and keep finished child
-statuses until the next run; leaves are caller callbacks. Steering forces do
-not mutate agents until `ce_steering_apply()`, neighbour queries require
-matching layers/masks both ways, and `ce_steering_crowd()` combines
-separation, alignment and cohesion using `ce_steering_crowd_desc`. Flow fields
-are built once from a snapped goal and answer per-cell cost and direction
-queries until walkability, costs or movement rules change; pair them with
-steering for movement.
+statuses until the next run; leaves are caller callbacks. The 3D navigation
+graph holds up to 256 world-space waypoint nodes and 1024 directed weighted
+edges; `ce_navgraph_find_path()` runs A* with an admissible Euclidean
+heuristic, and `ce_navgraph_nearest_node()` finds the closest node within an
+optional radius.
 
 Scene helpers for gameplay code: `ce_scene_set_tags()` / `ce_scene_add_tag()` /
 `ce_scene_has_tag()` / `ce_scene_find_with_tag()` search by tag bitmask;
@@ -844,8 +848,35 @@ tileable Worley-pattern texture. The HUD batcher adds `ce_batcher_rounded_rect`,
 `ce_batcher_polygon`, `ce_batcher_arc`, `ce_batcher_dashed_line`,
 `ce_batcher_text_centered` and `ce_batcher_text_right`.
 
-RC5 adds the card, inventory, save-slot, sprite-sheet and spatial-hash
-helpers; they are equally portable and follow the same create/use/destroy
+RC6 adds static triangle-mesh colliders, per-entity scene LOD and input-map
+serialization/rebinding to these portable gameplay helpers:
+
+```c
+/* Static mesh collider from world-space triangles (copied by add_body). */
+ce_physics_body_desc floor = ce_physics_body_desc_default();
+floor.shape = CE_BODY_MESH;
+floor.position = ce_v3_make(0, 0, 0);
+floor.mesh_vertices = vertices;
+floor.mesh_vertex_count = vertex_count;
+floor.mesh_indices = indices;
+floor.mesh_index_count = index_count;
+int floor_id = ce_physics_add_body(world, &floor);
+(void)floor_id;
+
+/* LOD: meshes[0] must equal the entity's base mesh. */
+const ce_mesh *levels[2] = {high_mesh, low_mesh};
+float distances[1] = {24.0f};
+ce_scene_set_lod(scene, entity, levels, 2, distances, 1.5f);
+int level = ce_scene_lod_select(scene, entity, camera.position);
+
+/* Rebind a key as a physical control, replacing conflicts on purpose. */
+ce_input_binding jump_key = {CE_INPUT_BINDING_KEY, CE_KEY_SPACE, 1.0f};
+if (!ce_input_map_rebind(actions, jump, 0, &jump_key, true))
+    CE_WARN("bind failed");
+ce_input_map_save(actions, "controls.cfg");
+```
+
+RC5 adds the card, inventory and save-slot helpers; they are equally portable and follow the same create/use/destroy
 pattern:
 
 ```c
@@ -881,27 +912,6 @@ if (ce_savegame_load("/path/to/saves", "slot_1", &meta, &loaded, &loaded_size)) 
     ce_savegame_free(loaded);
 }
 
-/* Sprite clip and player; events fire when entering a frame. */
-ce_sprite_sheet *sheet = ce_sprite_sheet_create(4, 2);
-ce_sprite_clip_desc walk = ce_sprite_clip_desc_default();
-walk.frame_count = 8;
-for (int i = 0; i < 8; ++i) {
-    walk.frames[i] = i;
-    walk.durations[i] = 0.1f;
-}
-ce_sprite_anim *anim = ce_sprite_anim_create(sheet, &walk);
-ce_sprite_player *sprite = ce_sprite_player_create(anim);
-ce_sprite_player_play(sprite);
-/* Per frame: */
-ce_sprite_player_update(sprite, dt, on_sprite_event, user);
-float u0, v0, u1, v1;
-ce_sprite_player_uv(sprite, &u0, &v0, &u1, &v1);
-
-/* Spatial hash: upsert boxes, query a circle, ids sorted ascending. */
-ce_spatial2d *grid = ce_spatial2d_create(-50, -50, 100, 100, 4.0f);
-ce_spatial2d_upsert(grid, 7, ce_v2_make(1, 2), ce_v2_make(3, 4));
-int hits[16];
-int hit_count = ce_spatial2d_query_circle(grid, ce_v2_make(2, 3), 1.5f, hits, 16);
 ```
 
 ## Audio, UI and scene save/load
@@ -970,7 +980,9 @@ world (settings, bodies and entity bindings) and keyframe animation players
 (referencing registry clips plus time, speed, loop/ping-pong flags and custom
 channels). Callbacks and user pointers on physics contacts and animation
 players stay owned by the target and are never serialized. Scenes containing
-instanced batches are still rejected on save.
+CPU instance batches are saved as version 3 documents with an `"instances"`
+block naming the registry mesh and listing instance transforms; static mesh
+colliders remain runtime-only and are skipped.
 
 `./cebs run arcade` (source: [`examples/arcade_demo`](examples/arcade_demo/main.c))
 ties the systems together in a small reaction game: name yourself in the text
@@ -993,9 +1005,9 @@ Workshop editing core. It opens on a starter studio scene and lets you:
 - move, rotate and scale the selection with world-axis gizmos (`W` / `E` / `R`)
   or edit exact values in the inspector;
 - switch material presets or edit tint, roughness, metalness, emissive,
-  cutoff, normal maps, render state (depth, cull, blend), water materials and
-  contact shadows live, and add or remove point lights, spin/bob motion, tag
-  bits and visibility/active flags;
+  cutoff, normal maps, render state (depth, cull, blend), water materials, GPU
+  hair strand settings and contact shadows live, and add or remove point
+  lights, spin/bob motion, tag bits and visibility/active flags;
 - manage the hierarchy (search, rename, duplicate with `Ctrl+D`, delete,
   unparent) and add built-in primitive meshes or lights from the Add menu;
 - undo and redo every edit with `Ctrl+Z` / `Ctrl+Shift+Z`, and open, save or
@@ -1015,24 +1027,11 @@ Workshop editing core. It opens on a starter studio scene and lets you:
   **Python** with a scratchpad that runs through the engine's
   `ce_pyscript_*` host callbacks and exposes numeric scene queries, playback
   and physics helpers;
-- work across five more right-panel tabs (the strip wraps into two rows):
-  **Gameplay** for a card deck workbench, inventory slot editor and scene
-  save slots under `/tmp/opencode/cardboard_editor_saves` (save, list, load
-  back into the editor and delete); **2D** for a live `ce_physics2d` preview
-  with run/pause and add-body controls, a spatial-hash preview with
-  box/circle/point queries and a sprite-sheet animation preview with timeline
-  scrubbing and fired-event log; **AI** for a clickable navgrid with A* path
-  and optional flow-field arrows, steering agents that chase a target while
-  the scene plays, an inline-editable blackboard and a behavior-tree view with
-  Tick/Reset; **Audio** for master volume, optional device output (disabled
-  during capture), bus gains/mute/solo/routing, custom buses, master reverb
-  settings, per-bus effect chains and a 440 Hz sine test tone; and **Events**
-  for the event bus (emit, sticky, queue, delayed, flush, history and a
-  wildcard listener log) plus localization tables, formatting samples and the
-  missing-key list;
 - manage a multi-selection hierarchy with collapse arrows, `Ctrl`-click
   selection, drag-and-drop reparenting, an eye column for visibility and
-  context menus, and add labels to undo checkpoints;
+  context menus, and add labels to undo checkpoints; drag the panel gutters to
+  resize the hierarchy, inspector and console, and switch the five right-panel
+  tabs from a single-row tab bar;
 - use the console panel (hidden by default, toggle with `` ` `` or
   View > Console) with captured engine logs, history and commands for
   selection, spawning, transforms, lighting, playback (`sim`), rigid bodies
@@ -1052,8 +1051,8 @@ in a hidden window; `./build/cardboard_editor --help` lists `--open`, `--size`,
 The editor is desktop-only: it needs the GLFW/OpenGL native window and a C++17
 compiler, and it is not part of the PS5 build. Physics bodies, particle
 emitters, animation clips/players and imported asset ownership are editor
-session data; scene files remain portable cardboard-scene v1 JSON, so undo and
-save/load continue to work through the headless Workshop core. The World tab
+session data; scene files remain portable cardboard-scene v1–v3 JSON, so undo
+and save/load continue to work through the headless Workshop core. The World tab
 exposes the optional ray tracing toggle alongside the rest of the renderer
 feature set.
 
@@ -1121,26 +1120,24 @@ directly. It requires the public PS5 payload SDK and a built ps5-opengl SDK; see
 | `src/math.c` | Matrices, quaternions, cameras, frustum, ray intersection, splines, HSV, springs, smooth damp, camera shake |
 | `src/easing.c` | Easing curves and tween timers |
 | `src/particles.c` | CPU particle pool and billboard renderer feed |
-| `src/physics.c` | Sphere/box rigid-body physics with fixed timestep and scene binding |
-| `src/physics2d.c` | 2D circle/oriented-box rigid-body physics, sensors, queries and joints |
+| `src/physics.c` | Rigid-body physics (spheres, boxes, capsules, convex sets, static triangle meshes), collision filters, triggers, joints, character controller, world queries and scene binding |
+| `src/navgraph.c` | 3D waypoint navigation graph with A* pathfinding |
 | `src/jobs.c` | Worker-pool job system, parallel loops and deferred calls |
 | `src/audiofx.c`, `src/audiofx.h` | Audio bus effect state and DSP (delay, chorus, distortion, EQ, compressor, limiter, width) |
 | `src/net.c` | Network simulator, UDP transport, reliable channels, RPCs, blob helpers and replication |
 | `src/blackboard.c` | Typed fixed-capacity blackboard for AI state |
 | `src/behaviortree.c` | Handle-indexed behavior trees with composites, decorators and callback leaves |
-| `src/steering.c` | 2D steering behaviours, crowds, obstacle avoidance and path following |
 | `src/cards.c` | Card definition library, multi-pile decks and seeded shuffling |
 | `src/inventory.c` | Slot inventories with stacks, transfers and sorting |
 | `src/savegame.c` | Versioned, CRC32-checksummed save slots and slot listing |
-| `src/sprite.c` | Sprite-sheet grids, clips with events and playback |
-| `src/spatial.c` | Bounded 2D spatial hash with exact box/circle/point queries |
 | `src/anim.c` | Keyframe animation clips and player |
-| `src/inputmap.c` | Named input actions with key/mouse/gamepad bindings |
+| `src/inputmap.c` | Named input actions, key/mouse/gamepad bindings, conflict-checked rebinding and text persistence |
 | `src/scheduler.c` | One-shot and repeating timer scheduler |
 | `src/gfx.c` | GL shaders, meshes, instancing, textures, cubemaps, framebuffers |
 | `src/shader_prefabs.c` | Built-in shader prefab catalog (metadata; looks up generated GLSL from `shader_prefabs_gen.h`) |
 | `src/shader_prefabs_gen.h` | Generated GLSL 460 prefab shader sources (checked in; regenerate with `./cebs --force build shader-prefabs`) |
 | `src/shaderlang.c` | Shader language names, extensions and source detection (HLSL/GLSL/Cg) |
+| `src/shaderloader.c` | Portable shader source loader, `#include` preprocessor and `#pragma once` handling (no OpenGL dependency) |
 | `shaders/prefabs/` | HLSL source for the 44 built-in shader prefabs |
 | `tools/hlsl2glsl.py` | Self-contained HLSL/Cg→GLSL 460 translator and validator helper |
 | `tools/build_shader_prefabs.py` | Generates `src/shader_prefabs_gen.h` from `shaders/prefabs/` |
@@ -1154,10 +1151,13 @@ directly. It requires the public PS5 payload SDK and a built ps5-opengl SDK; see
 | `src/dae.c` | Collada DAE loading |
 | `src/json.c`, `src/xml.c` | Small JSON and XML parsers used by the model loaders |
 | `src/assetio.c`, `src/meshbuild.c` | Asset I/O helpers and indexed mesh construction |
-| `src/scene.c` | Entity/component scene and motion |
-| `src/renderer.c` | Forward renderer, material passes, MSAA/FXAA, shadows, clouds, GI, sky |
+| `src/scene.c` | Entity/component scene, motion and distance-based LOD state |
+| `src/renderer.c` | Forward renderer, material passes, per-frame LOD selection, GPU hair, MSAA/FXAA, shadows, clouds, GI, sky |
+| `src/hair.c`, `src/hair.h` | GPU hair strand compute pipeline, root CDF cache, ribbon shading and fallback |
+| `src/kernels/hair_*.glsl`, `src/kernels/hair_*.comp`, `src/kernels/hair_ribbon.*` | GPU hair strand kernels and ribbon shaders; embedded into `src/hair_kernels.h` |
+| `tools/embed_hair_kernels.py` | Regenerates the embedded hair kernel header |
 | `src/framefeatures.c` | Portable TAA/motion-vector, cascaded/point shadow, cloud temporal and light-shaft math |
-| `src/prefab.c` | Prefab capture/instantiate and CEPREF01/CEPREF02 binary snapshots (full shader material state and instance batches) |
+| `src/prefab.c` | Prefab capture/instantiate and CEPREF01/CEPREF02/CEPREF03 binary snapshots (full shader material state, instance batches and hair settings) |
 | `src/replay.c`, `src/parity.c` | Replay capture/serialization and image/parity diff reports |
 | `src/forge.c`, `src/bundle.c`, `src/watcher.c`, `src/migrate.c` | Material forge, bundles, asset watcher and scene migration |
 | `src/script.c`, `src/skin.c`, `src/profiler.c`, `src/font.c`, `src/editor.c` | Scripting, CPU skinning/IK, profiler/debug draw, BDF fonts and Workshop editor core |
@@ -1166,13 +1166,15 @@ directly. It requires the public PS5 payload SDK and a built ps5-opengl SDK; see
 | `tools/embed_raytracer_kernels.py` | Regenerates the embedded kernel header |
 | `src/shadow.c` | Light-space shadow/GI fitting and material shadow rules |
 | `src/render2d.c` | Batched HUD renderer, shape primitives and 5x7 font |
-| `src/navgrid.c` | Navigation grid, blockers, line of sight, A* pathfinding and flow fields |
-| `src/camera2d.c` | 2D world/screen camera with zoom, rotation, follow and bounds |
-| `src/tilemap.c` | Flagged tilemap, solid overlap, swept AABB collision and drawing |
 | `src/sdf_terrain.c` | Procedural SDF terrain fields, raycasts, generated water bodies and Surface Nets mesh extraction |
 | `docs/sdf-terrain.md` | SDF terrain field and mesh extraction guide |
+| `src/voxel.c` | Dense voxel grids, DDA raycasts, face-culled meshing, swept AABB collision, chunk streaming and GPU compute greedy meshing |
+| `src/kernels/voxel_greedy.comp` | Portable GLSL compute greedy meshing kernel |
+| `tools/embed_voxel_kernels.py` | Embeds the voxel compute kernel into `src/voxel_kernels.h` |
+| `docs/voxel.md` | Voxel grid storage, raycasting, meshing, streaming and collision guide |
+| `docs/rendering.md` | Renderer, materials, water, GPU hair, clouds, GI, ray tracing and post-processing guide |
 | `docs/scripting-and-shaders.md` | Python scripting, Pypperoni-style blobs and HLSL-first shader pipeline |
-| `docs/ai.md` | Blackboard, behavior tree, steering and flow-field guide |
+| `docs/ai.md` | Blackboard and behavior-tree guide |
 | `docs/cebs.md` | CEBS build system guide: `cebs.toml`, CLI, dashboard keys and caching |
 | `cebs`, `cebs.toml` | CEBS launcher and declarative build file (the desktop build system) |
 | `Makefile`, `Makefile.ps5` | Retired Makefile entry point (prints the CEBS notice) and direct-invocation PS5 cross-build |
@@ -1187,6 +1189,7 @@ directly. It requires the public PS5 payload SDK and a built ps5-opengl SDK; see
 | `examples/cardboard_demo` | The playable demo |
 | `examples/cloud_view` | Standalone on-screen volumetric cloud viewer |
 | `examples/water_demo` | Water shader showcase with orbit controls and capture |
+| `examples/hair_demo` | GPU hair strand showcase with kernel cycling and capture |
 | `examples/sdf_terrain_demo` | Procedural SDF terrain showcase with presets and capture |
 | `examples/raytrace_demo` | Ray-tracing demo with ray-traced global illumination |
 | `examples/arcade_demo` | Cardboard Arcade: UI, audio, particles, runtime scene save/load showcase |
@@ -1202,7 +1205,8 @@ directly. It requires the public PS5 payload SDK and a built ps5-opengl SDK; see
 | `docs/release-1.0.0-rc3.md` | 1.0.0 Release Candidate 3 release notes |
 | `docs/release-1.0.0-rc4.md` | 1.0.0 Release Candidate 4 release notes |
 | `docs/release-1.0.0-rc5.md` | 1.0.0 Release Candidate 5 release notes |
-| `tests/ce_tests.c` | Host unit tests |
+| `docs/release-1.0.0-rc6.md` | 1.0.0 Release Candidate 6 release notes |
+| `tests/ce_tests.c` | Host unit tests (includes `tests/test_mesh_collider.c`, `test_lod.c` and `test_inputmap_persist.c`) |
 | `tests/fixtures/pypperoni_demo.py` | Fixture compiled to `build/script_fixture.pyce` for blob tests |
 
 ## Limitations
@@ -1225,8 +1229,11 @@ directly. It requires the public PS5 payload SDK and a built ps5-opengl SDK; see
   support encodings 0–255 with UI theme integration, but there is no UTF-8
   shaping or complex-script layout.
 - Scene serialization covers v1 documents, v2 runtime state and v3 CPU instance
-  transforms (`"instances": {"mesh", "transforms"}`), but not callbacks/user
-  pointers. Prefabs exclude instanced batches.
+  transforms (`"instances": {"mesh", "transforms"}`), material hair settings
+  and physics collision layers/masks, but not callbacks/user pointers. Static
+  mesh colliders are runtime-only and skipped by scene saves and physics replay
+  snapshots. Prefabs serialize instance batches and use the CEPREF03 layout
+  whenever an item has hair enabled.
 - Skeletal animation is CPU-side: joint hierarchies, pose blending, linear-blend
   skinning, two-bone IK and clip state machines are provided, but there is no
   GPU skinning shader path. Desktop Python scripting embeds system CPython
@@ -1240,9 +1247,8 @@ directly. It requires the public PS5 payload SDK and a built ps5-opengl SDK; see
   file/system access) with `ce_pyscript_*` stubs. The Workshop editor core
   remains headless. The standalone Cardboard Workshop UI (`examples/editor`)
   is a desktop-only app and is not built for PS5; physics bodies, particle
-  emitters, animation clips/players, prefabs and the RC5 gameplay/2D/AI/audio/
-  events panel state live only in the editor session and are not stored in
-  saved scene JSON (save slots store the scene file itself).
+  emitters, animation clips/players and prefabs live only in the editor
+  session and are not stored in saved scene JSON.
 - HLSL is the primary shading language for the built-in prefab catalog: those
   44 prefabs live as HLSL under `shaders/prefabs/` and are compiled to GLSL 460
   by `tools/hlsl2glsl.py` into the checked-in `src/shader_prefabs_gen.h`. The
@@ -1251,17 +1257,31 @@ directly. It requires the public PS5 payload SDK and a built ps5-opengl SDK; see
   used for optional validation during `python3 tools/build_shader_prefabs.py --validate`. The renderer's internal
   shaders (`src/renderer.c`, `src/render2d.c`, ray-tracing kernels) remain
   GLSL, and `ce_shader_create()` takes GLSL source strings.
-- Physics adds capsule and convex-point-set bodies, triggers, runtime-only
-  joints and a kinematic character controller. Convex bodies do not rotate,
-  joints are not serialized, and the character controller does not push dynamic
-  bodies. The CPU particle pool and mesh raycasts are not spatial-accelerated,
-  and instanced batches are skipped by scene picking. The separate 2D physics
-  world (`ce_physics2d`) supports circles and oriented boxes with static,
-  dynamic and kinematic bodies, sensors and pin/distance/spring joints; it has
-  fixed capacities (1024 bodies, 128 joints, 4096 contacts and 2048 sensor
-  pairs per step), no continuous collision detection, no sleeping, ignores
-  sensor-sensor pairs, and its worlds, bodies and joints are runtime-only and
-  not serialized or bound to scene entities.
+  `ce_shader_load()`/`ce_shader_load_ex()`/`ce_shader_reload()` load GLSL
+  files at runtime with quoted includes (up to 16 nested levels), `#pragma
+  once` and optional include directories; angle-bracket includes and include
+  cycles are rejected. HLSL/Cg sources are rejected at runtime because there
+  is no C translator, so the Python `tools/hlsl2glsl.py` front-end stays
+  build-time only.
+- Physics adds capsule, convex-point-set and static triangle-mesh bodies,
+  triggers, runtime-only joints, collision layers/masks, raycast and overlap
+  queries, and a kinematic character controller with a collision filter.
+  Mesh colliders are static-only (mass ≤ 0, solid, non-trigger), copied up to
+  65,536 vertices and 196,608 indices, tested by brute force without a BVH, and
+  are not serialized by scene JSON or replay snapshots. Convex bodies do not
+  rotate, joints are not serialized, and the character controller does not push
+  dynamic bodies. Collision layers/masks are persisted with bodies in scene
+  JSON; physics queries and character controllers check layers only against
+  the supplied query mask or controller filter. The CPU particle pool and world
+  queries/raycasts are not spatial-accelerated, and instanced batches are
+  skipped by scene picking.
+- Input-map persistence stores a versioned text document covering actions,
+  binding order/scales, deadzones and controller feedback hooks; live
+  down/pressed/value state is not serialized. Saving writes a `<path>.tmp` file
+  and renames it into place, loading validates the whole document before
+  swapping maps, and duplicate physical bindings remain allowed through the
+  plain bind functions unless callers use `ce_input_map_rebind()` with conflict
+  replacement.
 - Jobs on PS5 builds run inline on the calling thread because the console
   build has no pthreads; `ce_jobs_parallel_for()` still makes progress from
   nested calls and when the queue is full, and there are no job priorities or
@@ -1277,25 +1297,16 @@ directly. It requires the public PS5 payload SDK and a built ps5-opengl SDK; see
   hold 64 slots and 128 definitions, sort only by category then id, and keep
   no history or undo; save slots store opaque bytes without encryption,
   compression, backup rotation or directory creation, and listing scans every
-  `.cesav` file in the folder; sprite clips cap at 64 frames and 16 events
-  with float timing, carry no atlas packaging or root-motion data, and the
-  sheet is only UV metadata over an external texture; the spatial hash is a
-  bounded XY grid (4096 items, 16384 cells) that folds border cells and
-  answers queries by exact candidate scans in ascending id order, with no
-  layers, raycasts or automatic updates.
-- AI and navigation helpers are portable CPU-side runtime state and are not
-  serialized. Blackboards hold 128 entries with keys up to 31 bytes and strings
-  truncated to 127 bytes, with no change notifications. Behavior trees hold at
-  most 256 nodes and 16 children per node, leaves are caller callbacks (no
-  built-in tasks or serialization), REPEAT and RETRY finish at most one child
-  completion per tick, and PARALLEL uses a simple success threshold rather
-  than per-child exit conditions. Steering supports 256 agents with O(n)
-  neighbour scans (no spatial index), 2D forces and circle obstacle avoidance;
-  it does not prevent agent-agent overlap beyond separation or perform
-  pathfinding itself. Each navgrid stores one flow field at a time (rebuild it
-  when the goal changes); flow costs are in cell-cost units rather than scaled
-  by cell size, and fields give per-cell directions without path smoothing or
-  local avoidance.
+  `.cesav` file in the folder.
+- AI helpers are portable CPU-side runtime state and are not serialized.
+  Blackboards hold 128 entries with keys up to 31 bytes and strings truncated
+  to 127 bytes, with no change notifications. Behavior trees hold at most 256
+  nodes and 16 children per node, leaves are caller callbacks (no built-in
+  tasks or serialization), REPEAT and RETRY finish at most one child completion
+  per tick, and PARALLEL uses a simple success threshold rather than per-child
+  exit conditions. Navigation graphs hold at most 256 nodes and 1024 directed
+  edges; they do not generate navmesh geometry, do not test line-of-sight when
+  building paths, and are not serialized.
 - The renderer uses one 2048² directional shadow map fitted to opaque and
   alpha-cutout shadow casters, with alpha-tested discard for cutout materials.
   Portable APIs for TAA/motion vectors, cascaded/point-light shadows, cloud
@@ -1306,6 +1317,18 @@ directly. It requires the public PS5 payload SDK and a built ps5-opengl SDK; see
   independent layers (the main deck plus a high cirrus/cirrocumulus sheet; no
   arbitrary stacked decks), and GI is one diffuse bounce from a 512² RSM rather
   than path-traced global illumination.
+- Scene LOD supports at most four levels per mesh entity with non-negative,
+  non-decreasing distance thresholds and one hysteresis width; selection uses
+  Euclidean distance to the entity origin only (no screen-space metric or
+  cross-fade), runs once per frame in the raster renderer, ignores instanced
+  batches, and leaves bounds and picking on the base mesh. LOD components are
+  runtime state and are not saved in scene JSON. GPU hair strands are
+  view-dependent ribbons regenerated every frame with no simulation, collision,
+  strand-level LOD, transparency sorting or shadow casting; they are disabled
+  in the ray-traced path, receive directional shadows and point lights but do
+  not cast shadows or appear in GI and water reflections, cap at 40,000 strands
+  per mesh with `GENERIC` and 120,000 with specialized kernels, and cache mesh
+  data in 64 GPU slots. See [docs/rendering.md](docs/rendering.md).
 - The optional ray tracer traces opaque and alpha-cutout meshes only (blended
   materials are skipped), uses one cached scene per tracer, resamples textures
   to 256×256, and omits point lights, particles, clouds, cubemap skyboxes and
@@ -1324,13 +1347,7 @@ directly. It requires the public PS5 payload SDK and a built ps5-opengl SDK; see
   (the PS5 backend retains feedback state rather than issuing SDK writes). The
   ps5-opengl stack itself is experimental and not Khronos-certified. See
   [docs/ps5.md](docs/ps5.md).
-- The Beta 2 2D modules are portable single-layer helpers: the navigation grid
-  is a uniform 2D cell grid (max 1024×1024, no NavMesh, height levels or
-  dynamic avoidance), the tilemap is axis-aligned with 16-bit tile ids and its
-  draw path ignores camera rotation, and `ce_camera2d_is_visible()` remains a
-  conservative rotated-view test (`ce_camera2d_contains_point()` is rotation
-  aware; pixel snapping only affects coordinate transforms, not the view
-  matrix; zoom-to-fit assumes no rotation). The console, event bus and
+- The console, event bus and
   localization tables use fixed or ASCII text buffers and are not wired to
   engine logging; localization plural selection uses explicit
   `.zero/.one/.other` key suffixes (no CLDR plural rules), number formatting is
@@ -1350,7 +1367,14 @@ directly. It requires the public PS5 payload SDK and a built ps5-opengl SDK; see
   per-lake heights; the underside follows the submerged bed); at most 12
   seeded basins are carved, and body classification samples a grid capped at
   128 cells per axis, so areas/bounds are approximate and tiny puddles may be
-  skipped.
+  skipped. Dense voxel grids are bounded (1024 cells per axis, 16,777,216
+  cells total), raycasts stop at the grid boundary, and terrain filling builds
+  solid noise columns only (no caves). Streamed `ce_voxel_world` chunks are
+  fixed 16 x 16 x 16 with no LOD, background threading or persistence, and
+  generation runs synchronously on load; missing chunks read as air. GPU greedy
+  meshing uses one portable GLSL compute kernel (requires OpenGL 4.3+) that
+  merges per-slice rectangles, and its chunk meshes are chunk-local and have no
+  CPU copy for picking (use CPU dense-grid extraction for pickable meshes).
 - Asset and scene migration, content-hashed bundles (`ce_bundle_*`), the
   poll-based asset watcher (`ce_asset_watcher_*`) and the procedural material
   forge (`ce_forge_*`) are portable tooling APIs; there is no automatic asset

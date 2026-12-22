@@ -20,7 +20,7 @@ extern "C" {
 #define CE_VERSION_MINOR 0
 #define CE_VERSION_PATCH 0
 #define CE_VERSION_STRING "1.0.0"
-#define CE_VERSION_STATUS "1.0.0rc5"
+#define CE_VERSION_STATUS "1.0.0rc6"
 
 #define CE_PI 3.14159265358979323846f
 #define CE_DEG_TO_RAD (CE_PI / 180.0f)
@@ -1000,6 +1000,23 @@ typedef enum ce_pad_axis {
     CE_PAD_AXIS_RIGHT_Y,
 } ce_pad_axis;
 
+/* A physical input bound to an action. Flip through
+ * ce_input_map_binding_at(), edit a copy and write it back with
+ * ce_input_map_set_binding() or ce_input_map_rebind(). */
+typedef enum ce_input_binding_kind {
+    CE_INPUT_BINDING_KEY = 0,
+    CE_INPUT_BINDING_MOUSE,
+    CE_INPUT_BINDING_PAD,
+    CE_INPUT_BINDING_TRIGGER, /* code 0 = left trigger, 1 = right trigger */
+    CE_INPUT_BINDING_AXIS,
+} ce_input_binding_kind;
+
+typedef struct ce_input_binding {
+    ce_input_binding_kind kind;
+    int code;  /* ce_key, ce_mouse_button, ce_pad_button, trigger side or ce_pad_axis */
+    float scale;
+} ce_input_binding;
+
 typedef struct ce_input_map ce_input_map;
 
 ce_input_map *ce_input_map_create(void);
@@ -1028,6 +1045,30 @@ bool ce_input_map_bind_pad_axis(ce_input_map *map, int action, ce_pad_axis axis,
                                 float scale);
 /* Removes every binding from an action. */
 void ce_input_map_clear_bindings(ce_input_map *map, int action);
+/* Introspection and editing of existing bindings. Indexes are in the action's
+ * binding order (0..binding_count-1). Removing shifts later bindings down.
+ * set_binding() replaces one binding while keeping its slot. */
+int ce_input_map_binding_count(const ce_input_map *map, int action);
+bool ce_input_map_binding_at(const ce_input_map *map, int action, int binding_index,
+                             ce_input_binding *binding_out);
+bool ce_input_map_remove_binding(ce_input_map *map, int action, int binding_index);
+bool ce_input_map_set_binding(ce_input_map *map, int action, int binding_index,
+                              const ce_input_binding *binding);
+/* Finds another binding that uses the same physical control (same kind and
+ * code), ignoring (exclude_action, exclude_binding) when both are valid and
+ * refer to an existing binding. Returns true and optionally reports the first
+ * matching action/binding (or just checks when the output pointers are NULL). */
+bool ce_input_map_find_conflict(const ce_input_map *map,
+                                const ce_input_binding *binding,
+                                int exclude_action, int exclude_binding,
+                                int *conflict_action_out, int *conflict_binding_out);
+/* Replaces one binding like set_binding(), but if the same physical control is
+ * already bound elsewhere it fails unless replace_conflicts is true. When
+ * replace_conflicts is true, conflicting bindings in other actions (and any
+ * later duplicate in the target action) are removed before the replacement is
+ * written. */
+bool ce_input_map_rebind(ce_input_map *map, int action, int binding_index,
+                         const ce_input_binding *binding, bool replace_conflicts);
 void ce_input_map_update(ce_input_map *map, const ce_input *input);
 /* Digital state: true while any binding is active (for triggers, >= 0.5). */
 bool ce_input_map_down(const ce_input_map *map, int action);
@@ -1072,6 +1113,18 @@ ce_input_feedback ce_input_map_feedback(const ce_input_map *map);
 /* Sends feedback to the active platform controller. Returns false when the
  * platform has no rumble/trigger backend or no controller is connected. */
 bool ce_platform_apply_feedback(const ce_input_feedback *feedback);
+
+/* Input map persistence. Serialization is a self-contained text document
+ * covering action names/deadzones, every binding and controller feedback hook;
+ * the returned string is heap-allocated and released with free(). Runtime
+ * state (down/pressed/released/value) is not serialized. deserialize() parses
+ * into a temporary map and swaps it in only after the whole document validates,
+ * so the target is unchanged on failure. load() does the same for a file;
+ * save() writes atomically through a temporary file. */
+char *ce_input_map_serialize(const ce_input_map *map);
+bool ce_input_map_deserialize(ce_input_map *map, const char *text);
+bool ce_input_map_save(const ce_input_map *map, const char *path);
+bool ce_input_map_load(ce_input_map *map, const char *path);
 
 /* ------------------------------------------------------------------------- */
 /* Graphics resources                                                        */
@@ -1208,6 +1261,34 @@ ce_water_settings ce_water_default(void);
 
 /* Initialize with ce_material_default(): a zero-initialized material has every
  * render-state field off, including depth testing and culling. */
+/* GPU hair strands grown on a mesh surface. Strand roots are sampled by
+ * triangle area in a compute shader, so density follows the real surface rather
+ * than vertex density. Each strand gets deterministic variation in length,
+ * width, direction and curl, plus a coherent clump field so locks share a lean
+ * while individual strands stay imperfect. Strands are rendered as tapered,
+ * camera-facing ribbons that receive sun/shadows, point lights and fog, and do
+ * not cast shadows in this version. Enable with ce_material_hair() or set
+ * hair_enabled and tune these values. The final strand colour is
+ * material.tint * hair.tint; alpha controls strand opacity (strands use an
+ * alpha-tested opaque pass, so alpha <= 0 hides them). */
+typedef struct ce_hair_settings {
+    ce_color tint;         /* strand colour, multiplied by material.tint */
+    ce_v3 wind;            /* world-space wind direction and relative strength */
+    float density;         /* strands per square unit of mesh surface */
+    float length;          /* mean strand length in mesh-local units */
+    float thickness;       /* root ribbon width in mesh-local units */
+    float taper;           /* 0 = constant width, 1 = sharply tapered tips */
+    float clump;           /* 0..1 coherent lock pull */
+    float clump_scale;     /* spatial frequency of the lock field */
+    float frizz;           /* 0..1 per-strand curl and stray-hair bend */
+    float flow;            /* 0..1 tendency to lie along the surface */
+    float gravity;         /* 0..2 downward droop */
+    float wind_strength;   /* 0..2 animated wind sway */
+    float roughness;       /* 0.05..1 specular tightness */
+    int segments;          /* ribbon segments per strand, clamped to 2..12 */
+    uint32_t seed;         /* deterministic variation seed */
+} ce_hair_settings;
+
 typedef struct ce_material {
     ce_texture *albedo;   /* NULL uses a white 1x1 texture */
     ce_v4 tint;
@@ -1232,6 +1313,10 @@ typedef struct ce_material {
      * roughness and metallic. Prefer ce_material_water() to set this up. */
     bool water_enabled;
     ce_water_settings water;
+    /* When true (and not water_enabled) the renderer grows GPU hair strands on
+     * this mesh using hair settings; see ce_material_hair(). */
+    bool hair_enabled;
+    ce_hair_settings hair;
 } ce_material;
 
 ce_material ce_material_default(void);
@@ -1239,6 +1324,14 @@ ce_material ce_material_default(void);
  * ce_water_default() settings; adjust material.water afterwards. Water is
  * excluded from directional and GI shadow passes automatically. */
 ce_material ce_material_water(void);
+/* Returns an opaque default material with hair_enabled and hair.tint set to
+ * color; adjust material.hair afterwards. */
+ce_material ce_material_hair(ce_color color);
+/* Defaults: warm brown tint, gentle wind (1, 0, 0.35), density 420 strands per
+ * square unit, length 0.18, thickness 0.008, taper 0.82, clump 0.45,
+ * clump_scale 7, frizz 0.38, flow 0.55, gravity 0.55, wind_strength 0.35,
+ * roughness 0.38, 5 segments and seed 12345. */
+ce_hair_settings ce_hair_default(void);
 
 /* Shading languages. HLSL is the primary Cardboard Engine shading language:
  * shaders under shaders/ are written in the documented HLSL profile and
@@ -1276,6 +1369,52 @@ void ce_shader_set_texture(ce_shader *shader, const char *name, int unit,
                            const ce_texture *texture);
 void ce_shader_set_cubemap(ce_shader *shader, const char *name, int unit,
                            const ce_cubemap *cubemap);
+
+/* Shader source loader and #include preprocessor.
+ *
+ * ce_shader_sources_load() reads a vertex/fragment pair from disk and expands
+ * quoted `#include "file"` directives, searching the including file's
+ * directory first and then include_dirs (nested includes are limited to 16
+ * levels; cycles are rejected). It strips UTF-8 BOMs, normalizes CRLF line
+ * endings and honors `#pragma once`. With CE_SHADER_LANGUAGE_AUTO both stages
+ * are detected from the expanded source and mixed languages are rejected. The
+ * returned strings are heap-allocated and released with
+ * ce_shader_sources_free().
+ *
+ * ce_shader_load()/ce_shader_load_ex() compile and link a GLSL program from
+ * disk and require a current OpenGL context. HLSL and Cg sources are rejected
+ * at runtime with a message pointing at tools/hlsl2glsl.py; translate them at
+ * build time instead. When debug_name is NULL it is derived from the shader
+ * file basenames without extensions.
+ *
+ * ce_shader_reload() compiles the new program before swapping it in, so a
+ * failed reload leaves the previous program active with its uniform cache
+ * intact; a successful reload clears the uniform cache. */
+typedef struct ce_shader_load_options {
+    ce_shader_language language;   /* AUTO detects from the loaded sources */
+    const char *const *include_dirs;
+    int include_dir_count;
+} ce_shader_load_options;
+
+typedef struct ce_shader_sources {
+    char *vertex;
+    char *fragment;
+    ce_shader_language language;
+} ce_shader_sources;
+
+ce_shader_load_options ce_shader_load_options_default(void);
+bool ce_shader_sources_load(const char *vertex_path, const char *fragment_path,
+                            const ce_shader_load_options *options,
+                            ce_shader_sources *out);
+void ce_shader_sources_free(ce_shader_sources *sources);
+ce_shader *ce_shader_load(const char *vertex_path, const char *fragment_path,
+                          const char *debug_name);
+ce_shader *ce_shader_load_ex(const char *vertex_path, const char *fragment_path,
+                             const char *debug_name,
+                             const ce_shader_load_options *options);
+bool ce_shader_reload(ce_shader *shader, const char *vertex_path,
+                      const char *fragment_path,
+                      const ce_shader_load_options *options);
 
 /* Draws a fullscreen triangle (no vertex buffer or attributes needed) with an
  * already-begun shader. The shader is assumed to use gl_VertexID like the
@@ -1611,6 +1750,30 @@ void ce_scene_set_mesh(ce_scene *scene, ce_entity entity, ce_mesh *mesh,
  * are relative to the entity transform. The batch is referenced, not copied. */
 void ce_scene_set_instances(ce_scene *scene, ce_entity entity,
                             ce_instances *instances);
+#define CE_SCENE_MAX_LOD_LEVELS 4
+/* Distance-based level of detail for a mesh entity. meshes[0] must be the
+ * entity's current base mesh (set with ce_scene_set_mesh first); level_count
+ * is 1..CE_SCENE_MAX_LOD_LEVELS and every mesh must be non-NULL. distances
+ * holds level_count - 1 finite, non-negative, non-decreasing thresholds
+ * between levels: distances[i] is where selection switches from level i to
+ * i+1. hysteresis (>= 0) widens each threshold to avoid flicker. Meshes are
+ * referenced, not copied. Changing the entity's base mesh clears its LOD
+ * component. Instanced batches keep their instance mesh. LOD affects render
+ * draws; picking and bounds use the base mesh. */
+bool ce_scene_set_lod(ce_scene *scene, ce_entity entity,
+                      const ce_mesh *const *meshes, int level_count,
+                      const float *distances, float hysteresis);
+void ce_scene_clear_lod(ce_scene *scene, ce_entity entity);
+int ce_scene_lod_level_count(const ce_scene *scene, ce_entity entity);
+/* Updates the current level from camera distance to the entity's world origin
+ * and returns the selected level (0..level_count-1), or -1 when the entity has
+ * no LOD. Selection only changes level when the distance crosses a threshold
+ * by more than hysteresis. */
+int ce_scene_lod_select(ce_scene *scene, ce_entity entity, ce_v3 camera_position);
+/* Returns the currently selected level, or -1 when the entity has no LOD. */
+int ce_scene_lod_selected(const ce_scene *scene, ce_entity entity);
+/* Returns the mesh for an explicit level (0..level_count-1), or NULL. */
+const ce_mesh *ce_scene_lod_mesh(const ce_scene *scene, ce_entity entity, int level);
 /* Spawns one entity per model part with the same transform, so each part can
  * be drawn and shadowed normally. Returns the first entity, or
  * CE_ENTITY_INVALID when the model has no parts. The model (and the meshes and
@@ -1850,9 +2013,11 @@ ce_entity ce_prefab_instantiate(ce_scene *scene, const ce_prefab *prefab,
                                 ce_entity *out_root);
 /* Binary snapshot ("CEPREF01", or "CEPREF02" when any captured entity has an
  * instance batch) with mesh, instance-mesh and texture references stored by
- * resource-registry name. Saving fails when a referenced mesh/texture is not
- * bound in the registry. Loading accepts both CEPREF01 and CEPREF02, resolves
- * names through the registry and fails atomically when a binding is missing. */
+ * resource-registry name. "CEPREF03" is written when any captured material has
+ * hair_enabled; it always contains the per-item instance section and the hair
+ * material fields. Saving fails when a referenced mesh/texture is not bound in
+ * the registry. Loading accepts CEPREF01, CEPREF02 and CEPREF03, resolves names
+ * through the registry and fails atomically when a binding is missing. */
 bool ce_prefab_save(const ce_prefab *prefab, const ce_resource_registry *registry,
                     const char *path);
 ce_prefab *ce_prefab_load(const char *path, const ce_resource_registry *registry);
@@ -1944,10 +2109,13 @@ typedef enum ce_body_shape {
     CE_BODY_SPHERE = 0,
     CE_BODY_BOX,
     CE_BODY_CAPSULE,       /* vertical Y-axis capsule: radius + half_extents.y */
-    CE_BODY_CONVEX         /* convex hull of convex_points (no rotation) */
+    CE_BODY_CONVEX,        /* convex hull of convex_points (no rotation) */
+    CE_BODY_MESH           /* static triangle mesh (mesh_vertices/mesh_indices) */
 } ce_body_shape;
 
 #define CE_PHYSICS_MAX_CONVEX_POINTS 16
+#define CE_PHYSICS_MAX_MESH_VERTICES 65536
+#define CE_PHYSICS_MAX_MESH_INDICES 196608
 
 typedef struct ce_physics_body_desc {
     ce_body_shape shape;
@@ -1970,6 +2138,21 @@ typedef struct ce_physics_body_desc {
      * generate contacts; instead they report overlaps through the trigger
      * callback. */
     bool is_trigger;
+    /* Collision filtering: two bodies interact when both
+     * (a.layer & b.mask) and (b.layer & a.mask) are non-zero. Defaults:
+     * layer 1, mask 0xFFFFFFFF. Change after creation with
+     * ce_physics_set_body_filter(). */
+    uint32_t layer;
+    uint32_t mask;
+    /* Static triangle-mesh collider used when shape == CE_BODY_MESH. Vertices
+     * are body-local (relative to position) and copied by add_body(); indices
+     * are a triangle list (mesh_index_count must be a multiple of 3). Mesh
+     * bodies must have mass <= 0; gravity, trigger status and impulses do not
+     * apply to them. They are runtime-only and skipped by replay snapshots. */
+    const ce_v3 *mesh_vertices;
+    int mesh_vertex_count;
+    const int *mesh_indices;
+    int mesh_index_count;
 } ce_physics_body_desc;
 
 /* Fired for every contact found in a step. normal points from body_a toward
@@ -2016,6 +2199,39 @@ typedef void (*ce_physics_trigger_fn)(ce_physics *world, int trigger, int other,
                                       bool entered, void *user);
 void ce_physics_set_trigger_callback(ce_physics *world, ce_physics_trigger_fn callback,
                                      void *user);
+/* Updates the collision layer/mask of an existing body. layer 0 makes the body
+ * interact with nothing; mask selects which layers it tests against. */
+bool ce_physics_set_body_filter(ce_physics *world, int body, uint32_t layer, uint32_t mask);
+bool ce_physics_body_filter(const ce_physics *world, int body, uint32_t *layer,
+                            uint32_t *mask);
+
+/* World queries. Raycasts and overlap tests inspect solid (non-trigger) bodies;
+ * triggers are ignored (use trigger callbacks for volume events). layer_mask
+ * filters bodies with (body.layer & layer_mask) != 0. Pass 0xFFFFFFFF for all
+ * layers. The optional ground plane is treated as layer 1. */
+typedef struct ce_physics_ray_hit {
+    int body;         /* body handle, or -1 for the ground plane */
+    ce_v3 point;
+    ce_v3 normal;     /* unit surface normal facing the ray origin */
+    float distance;   /* hit distance along the normalized direction */
+    ce_entity entity; /* bound scene entity, or CE_ENTITY_INVALID */
+} ce_physics_ray_hit;
+
+/* Casts direction (any length) from origin up to max_distance and reports the
+ * closest hit. Rays starting inside a shape skip that shape. hit_out may be
+ * NULL when only the boolean result is needed. */
+bool ce_physics_raycast(const ce_physics *world, ce_v3 origin, ce_v3 direction,
+                        float max_distance, uint32_t layer_mask,
+                        ce_physics_ray_hit *hit_out);
+/* Sphere overlap query. Writes up to capacity handles into out_bodies and
+ * returns the total number of overlapping bodies (which may exceed capacity).
+ * out_bodies may be NULL to count only. */
+int ce_physics_overlap_sphere(const ce_physics *world, ce_v3 center, float radius,
+                              uint32_t layer_mask, int *out_bodies, int capacity);
+/* Axis-aligned box overlap query (center + half extents), same return
+ * convention as ce_physics_overlap_sphere(). */
+int ce_physics_overlap_box(const ce_physics *world, ce_v3 center, ce_v3 half_extents,
+                           uint32_t layer_mask, int *out_bodies, int capacity);
 
 /* Joints connect two bodies (or one body to a fixed world anchor when a body
  * handle is -1). Anchors are supplied in world space at creation time. Joints
@@ -2043,6 +2259,8 @@ typedef struct ce_character_controller_desc {
     float slope_limit_degrees;  /* max walkable slope, default 45 */
     float jump_speed;           /* default 5.0 */
     float gravity;              /* default 18.0 */
+    uint32_t layer;             /* collision filter, default 1 */
+    uint32_t mask;              /* collision filter, default 0xFFFFFFFF */
 } ce_character_controller_desc;
 
 typedef struct ce_character_controller ce_character_controller;
@@ -2063,6 +2281,8 @@ bool ce_character_controller_set_step_height(ce_character_controller *controller
                                              float step_height);
 bool ce_character_controller_set_slope_limit(ce_character_controller *controller,
                                              float slope_limit_degrees);
+bool ce_character_controller_set_filter(ce_character_controller *controller,
+                                        uint32_t layer, uint32_t mask);
 
 /* Advances the simulation by dt seconds using a fixed timestep accumulator
  * (clamped to max_substeps per call). When scene is non-NULL, bound entities
@@ -2341,6 +2561,46 @@ void ce_raytracer_get_stats(const ce_raytracer *raytracer,
                             ce_raytrace_stats *stats_out);
 
 /* ------------------------------------------------------------------------- */
+/* GPU hair                                                                  */
+/* ------------------------------------------------------------------------- */
+
+/* Dedicated hair compute kernels. AUTO classifies the GL renderer/vendor
+ * string; listed AMD, AMD-integrated, NVIDIA and PS5 GPUs compile a tuned
+ * kernel, unlisted GPUs use GENERIC, and a failed specialized compile falls
+ * back to GENERIC. Hair does not run in the ray-traced path. */
+typedef enum ce_hair_kernel {
+    CE_HAIR_KERNEL_AUTO = 0,
+    CE_HAIR_KERNEL_GENERIC,
+    CE_HAIR_KERNEL_AMD_VEGA_GCN,
+    CE_HAIR_KERNEL_AMD_RX_VEGA_8,
+    CE_HAIR_KERNEL_AMD_RADEON_680M,
+    CE_HAIR_KERNEL_AMD_RADEON_760M,
+    CE_HAIR_KERNEL_AMD_RX_6500_XT,
+    CE_HAIR_KERNEL_AMD_RX_6600,
+    CE_HAIR_KERNEL_AMD_RX_6600_XT,
+    CE_HAIR_KERNEL_AMD_RX_6700,
+    CE_HAIR_KERNEL_AMD_RX_6700_XT,
+    CE_HAIR_KERNEL_AMD_RDNA3,
+    CE_HAIR_KERNEL_NVIDIA_GTX_1080,
+    CE_HAIR_KERNEL_NVIDIA_GTX_1080_TI,
+    CE_HAIR_KERNEL_NVIDIA_RTX_3050,
+    CE_HAIR_KERNEL_NVIDIA_RTX_3050_TI,
+    CE_HAIR_KERNEL_NVIDIA_RTX_3060,
+    CE_HAIR_KERNEL_NVIDIA_RTX_3060_TI,
+    CE_HAIR_KERNEL_NVIDIA_RTX_3070,
+    CE_HAIR_KERNEL_NVIDIA_RTX_3080_PLUS,
+    CE_HAIR_KERNEL_NVIDIA_RTX_4060_TI,
+    CE_HAIR_KERNEL_NVIDIA_RTX_4070_PLUS,
+    CE_HAIR_KERNEL_PS5
+} ce_hair_kernel;
+
+/* Human-readable kernel name, e.g. "AMD RX 6700 XT" or "Generic GLSL 430". */
+const char *ce_hair_kernel_name(ce_hair_kernel kernel);
+/* Classifies GL_RENDERER/GL_VENDOR strings. NULL or empty strings return
+ * GENERIC; AUTO returns the detected kernel (never AUTO). */
+ce_hair_kernel ce_hair_detect_kernel(const char *gl_renderer, const char *gl_vendor);
+
+/* ------------------------------------------------------------------------- */
 /* 3D renderer                                                               */
 /* ------------------------------------------------------------------------- */
 
@@ -2374,6 +2634,12 @@ typedef struct {
     int raytracer_passes;   /* ray-traced scene passes (0 or 1) */
     ce_raytrace_kernel raytracer_kernel; /* kernel used when ray tracing ran */
     int raytracer_triangles; /* triangles in the ray-tracing BVH */
+    int hair_draws;         /* hair-bearing meshes rendered this frame */
+    int hair_strands;       /* strand instances generated and drawn */
+    ce_hair_kernel hair_kernel; /* kernel that generated hair this frame */
+    int hair_specialized;   /* 1 when a hardware-specific kernel ran */
+    int lod_entities;       /* visible mesh entities with LOD selected this frame */
+    int lod_draws;          /* main-pass draws that used a level above 0 */
 } ce_render_stats;
 
 typedef struct ce_renderer ce_renderer;
@@ -2393,6 +2659,14 @@ void ce_renderer_get_stats(const ce_renderer *renderer, ce_render_stats *stats_o
  * ce_renderer_end(). Off by default. */
 void ce_renderer_set_raytracing_enabled(ce_renderer *renderer, bool enabled);
 bool ce_renderer_raytracing_enabled(const ce_renderer *renderer);
+/* Requests a hair compute kernel. AUTO (the default) detects the GL GPU and
+ * falls back to GENERIC if its kernel cannot compile; an explicit kernel that
+ * cannot compile also falls back to GENERIC. Hair remains available through
+ * the generic kernel on any OpenGL 4.3+ context. */
+void ce_renderer_set_hair_kernel(ce_renderer *renderer, ce_hair_kernel kernel);
+/* Returns the kernel that will be used next (detected/resolved when possible;
+ * check ce_render_stats.hair_kernel after a draw for what actually ran). */
+ce_hair_kernel ce_renderer_hair_kernel(const ce_renderer *renderer);
 /* Returns the renderer-owned ray tracer (created on first use) so callers can
  * choose a kernel or adjust bounce/sample settings. NULL if allocation fails. */
 ce_raytracer *ce_renderer_raytracer(ce_renderer *renderer);
@@ -3564,307 +3838,6 @@ bool ce_workshop_save(ce_workshop *workshop, const char *path);
 bool ce_workshop_load(ce_workshop *workshop, const char *path);
 
 /* ------------------------------------------------------------------------- */
-/* Navigation grid and A* pathfinding (Beta 2)                               */
-/* ------------------------------------------------------------------------- */
-
-/* A rectangular grid of walkable cells placed in world space. Cell (0,0) has
- * its minimum corner at origin; cell centers are origin + (x + 0.5, y + 0.5)
- * times cell_size. World X and Y follow the 2D screen convention (Y down).
- * Blocked cells cannot be entered; per-cell cost multiplies movement cost. */
-typedef enum ce_nav_heuristic {
-    CE_NAV_HEURISTIC_MANHATTAN = 0,
-    CE_NAV_HEURISTIC_OCTILE,
-    CE_NAV_HEURISTIC_EUCLIDEAN
-} ce_nav_heuristic;
-
-typedef struct ce_navgrid ce_navgrid;
-
-typedef struct ce_nav_settings {
-    int width;               /* cells along X, 1..1024 */
-    int height;              /* cells along Y, 1..1024 */
-    float cell_size;         /* world units per cell, default 1 */
-    ce_v2 origin;            /* world position of cell (0,0) min corner */
-    bool allow_diagonal;     /* default true */
-    bool prevent_corner_cutting; /* default true */
-    ce_nav_heuristic heuristic;  /* default octile */
-} ce_nav_settings;
-
-ce_nav_settings ce_nav_settings_default(void);
-ce_navgrid *ce_navgrid_create(int width, int height, float cell_size);
-ce_navgrid *ce_navgrid_create_ex(const ce_nav_settings *settings);
-void ce_navgrid_destroy(ce_navgrid *grid);
-int ce_navgrid_width(const ce_navgrid *grid);
-int ce_navgrid_height(const ce_navgrid *grid);
-float ce_navgrid_cell_size(const ce_navgrid *grid);
-void ce_navgrid_set_origin(ce_navgrid *grid, ce_v2 origin);
-ce_v2 ce_navgrid_origin(const ce_navgrid *grid);
-/* Diagonal moves cost sqrt(2) times the average cell cost. When corner
- * cutting is prevented a diagonal step requires both adjacent orthogonal
- * cells to be walkable. */
-void ce_navgrid_set_movement(ce_navgrid *grid, bool allow_diagonal,
-                             bool prevent_corner_cutting);
-void ce_navgrid_set_heuristic(ce_navgrid *grid, ce_nav_heuristic heuristic);
-bool ce_navgrid_set_walkable(ce_navgrid *grid, int x, int y, bool walkable);
-bool ce_navgrid_set_cost(ce_navgrid *grid, int x, int y, float cost);
-bool ce_navgrid_is_walkable(const ce_navgrid *grid, int x, int y);
-/* Returns the movement cost multiplier (>= 1) or 0 for invalid/blocked cells. */
-float ce_navgrid_cell_cost(const ce_navgrid *grid, int x, int y);
-/* Resets every cell to walkable with cost 1. */
-void ce_navgrid_clear(ce_navgrid *grid);
-/* Blocks every cell overlapping a world-space rectangle or disc. Returns the
- * number of cells newly blocked. */
-int ce_navgrid_block_rect(ce_navgrid *grid, float min_x, float min_y, float max_x,
-                          float max_y);
-int ce_navgrid_block_circle(ce_navgrid *grid, ce_v2 center, float radius);
-/* Blocks cells crossed by a world-space line segment (any cell whose square
- * intersects the segment). Returns the number of cells newly blocked. */
-int ce_navgrid_block_segment(ce_navgrid *grid, ce_v2 from, ce_v2 to);
-bool ce_navgrid_world_to_cell(const ce_navgrid *grid, ce_v2 world, int *x_out,
-                              int *y_out);
-/* Returns the world position of a cell's center. */
-ce_v2 ce_navgrid_cell_to_world(const ce_navgrid *grid, int x, int y);
-bool ce_navgrid_in_bounds(const ce_navgrid *grid, int x, int y);
-/* Finds the closest walkable cell to (x,y) by expanding square rings up to
- * max_radius (pass 0 to search the whole grid). Ties prefer the lower y then
- * lower x. Returns false when no walkable cell exists. */
-bool ce_navgrid_nearest_walkable(const ce_navgrid *grid, int x, int y, int max_radius,
-                                 int *out_x, int *out_y);
-/* True when no blocked cell intersects the segment between two world points.
- * Diagonal moves respect the corner-cutting setting. */
-bool ce_navgrid_line_of_sight(const ce_navgrid *grid, ce_v2 from, ce_v2 to);
-/* Finds an A* path between two world positions. Start and goal snap to the
- * nearest walkable cell (within 32 cells) when blocked. Writes cell-center
- * waypoints including start and goal; returns the total waypoint count (which
- * may exceed capacity when out_path is non-NULL, in which case only capacity
- * points are written), or -1 when no path exists. out_path may be NULL to
- * query only the count. */
-int ce_navgrid_find_path(ce_navgrid *grid, ce_v2 start, ce_v2 goal, ce_v2 *out_path,
-                         int capacity);
-/* Same as ce_navgrid_find_path() but takes explicit cell coordinates. */
-int ce_navgrid_find_path_cells(ce_navgrid *grid, int start_x, int start_y, int goal_x,
-                               int goal_y, ce_v2 *out_path, int capacity);
-/* Removes redundant waypoints that are mutually visible. Writes up to capacity
- * smoothed waypoints and returns the smoothed count, or -1 on invalid input. */
-int ce_navgrid_smooth_path(const ce_navgrid *grid, const ce_v2 *path, int count,
-                           ce_v2 *out_path, int capacity);
-/* Total length of a polyline of waypoints (0 for < 2 points). */
-float ce_navgrid_path_length(const ce_v2 *path, int count);
-/* Search statistics from the most recent path query. */
-int ce_navgrid_last_visited(const ce_navgrid *grid);
-int ce_navgrid_last_open_peak(const ce_navgrid *grid);
-
-/* Flow fields (RC4): one integration pass from a goal gives every walkable
- * cell a direction to follow, which scales to large groups without running A*
- * per agent. Mutating walkability, costs or movement rules invalidates the
- * field. The goal snaps to the nearest walkable cell within 32 cells, like
- * ce_navgrid_find_path(). */
-bool ce_navgrid_build_flow_field(ce_navgrid *grid, ce_v2 goal);
-/* Number of cells that can reach the flow field goal (0 when none is built). */
-int ce_navgrid_flow_field_cells(const ce_navgrid *grid);
-/* True when a field is built for the current grid contents. */
-bool ce_navgrid_has_flow_field(const ce_navgrid *grid);
-/* Movement cost from a cell to the goal (0 at the goal, < 0 for blocked,
- * unreachable or invalid cells, or when no field is built). */
-float ce_navgrid_flow_cost(const ce_navgrid *grid, int x, int y);
-/* Returns true and writes a unit direction toward the best neighbouring cell
- * for the world position. At the goal the direction is (0, 0) and the return
- * value is true. Returns false outside the grid, on blocked/unreachable cells
- * or when no field is built. */
-bool ce_navgrid_flow_direction(const ce_navgrid *grid, ce_v2 world, ce_v2 *out_direction);
-
-/* ------------------------------------------------------------------------- */
-/* 2D camera (Beta 2)                                                        */
-/* ------------------------------------------------------------------------- */
-
-/* Maps world coordinates to screen pixels. World X points right, world Y
- * points down (matching the batcher and tilemap). position is the world point
- * at the viewport center; zoom is pixels per world unit; rotation is in
- * radians and turns the view clockwise on screen. */
-typedef struct ce_camera2d {
-    ce_v2 position;
-    float zoom;
-    float rotation;
-    float viewport_width;
-    float viewport_height;
-    /* Follow state; zero-initialized or initialized by ce_camera2d_create(). */
-    ce_v2 follow_velocity;
-    bool follow_initialized;
-    /* Extended state; zero-initialized means defaults (0.01..1024 zoom,
-     * pixel snapping off, no shake). */
-    float min_zoom;
-    float max_zoom;
-    float zoom_velocity;
-    bool pixel_snap;
-    float shake_trauma;   /* 0..1, decays over time */
-    float shake_elapsed;
-    ce_v2 shake_offset;   /* world-space offset added to position */
-    float shake_angle;    /* radians added to rotation */
-    uint32_t shake_seed;
-} ce_camera2d;
-
-ce_camera2d ce_camera2d_create(float viewport_width, float viewport_height);
-void ce_camera2d_set_position(ce_camera2d *camera, ce_v2 position);
-void ce_camera2d_set_zoom(ce_camera2d *camera, float zoom);
-void ce_camera2d_set_rotation(ce_camera2d *camera, float radians);
-void ce_camera2d_set_viewport(ce_camera2d *camera, float width, float height);
-/* World -> pixel view matrix (pixels, y down) and clip-space projection. */
-ce_mat4 ce_camera2d_view(const ce_camera2d *camera);
-ce_mat4 ce_camera2d_projection(const ce_camera2d *camera);
-ce_mat4 ce_camera2d_view_projection(const ce_camera2d *camera);
-ce_v2 ce_camera2d_world_to_screen(const ce_camera2d *camera, ce_v2 world);
-ce_v2 ce_camera2d_screen_to_world(const ce_camera2d *camera, ce_v2 screen);
-/* Axis-aligned world bounds of the four viewport corners. */
-void ce_camera2d_visible_bounds(const ce_camera2d *camera, ce_v2 *min_out,
-                                ce_v2 *max_out);
-/* True when a world-space disc touches the camera view (approximate for
- * rotated views: tests against the unrotated visible bounds expanded by the
- * rotation error; conservative). */
-bool ce_camera2d_is_visible(const ce_camera2d *camera, ce_v2 center, float radius);
-/* Smoothly follows a target. The camera only moves when the target leaves the
- * world-space deadzone (half extents around the follow anchor); smooth_time
- * is the approximate catch-up time in seconds and snaps when <= 0. dt <= 0
- * just snaps the anchor. Passing smooth_time <= 0 and dt 1 updates position
- * immediately to the deadzone-clamped anchor. */
-void ce_camera2d_follow(ce_camera2d *camera, ce_v2 target, ce_v2 deadzone,
-                        float smooth_time, float dt);
-void ce_camera2d_snap_to(ce_camera2d *camera, ce_v2 position);
-/* Clamps the camera center so the unrotated view stays inside [min,max]
- * (centers on the bounds when they are smaller than the view). */
-void ce_camera2d_clamp_to_bounds(ce_camera2d *camera, ce_v2 min, ce_v2 max);
-
-/* Zoom limits: ce_camera2d_set_zoom() clamps to [min_zoom,max_zoom]. Defaults
- * are 0.01..1024. set_zoom_limits() also clamps the current zoom. */
-bool ce_camera2d_set_zoom_limits(ce_camera2d *camera, float min_zoom, float max_zoom);
-float ce_camera2d_min_zoom(const ce_camera2d *camera);
-float ce_camera2d_max_zoom(const ce_camera2d *camera);
-/* Smoothly approaches target_zoom using the follow damped-spring; snaps when
- * smooth_time <= 0 or dt <= 0. Target is clamped to the zoom limits. */
-void ce_camera2d_zoom_follow(ce_camera2d *camera, float target_zoom, float smooth_time,
-                             float dt);
-/* Sets position to the centre of [min,max] and zoom so the rect fits the
- * viewport minus padding pixels on every side (unrotated fit, ignores rotation
- * and shake). Returns false for invalid args or padding that leaves no room. */
-bool ce_camera2d_zoom_to_fit(ce_camera2d *camera, ce_v2 min_v, ce_v2 max_v,
-                             float padding);
-
-/* Parallax transforms: factor 0 pins the layer to the viewport, 1 matches
- * world_to_screen (camera position scaled by factor, same zoom/rotation). */
-ce_v2 ce_camera2d_parallax_world_to_screen(const ce_camera2d *camera, ce_v2 world,
-                                           float factor);
-ce_v2 ce_camera2d_parallax_screen_to_world(const ce_camera2d *camera, ce_v2 screen,
-                                           float factor);
-/* Rotates/scales a world-space direction or offset into screen space (and the
- * inverse); no translation is applied. */
-ce_v2 ce_camera2d_vector_to_screen(const ce_camera2d *camera, ce_v2 v);
-ce_v2 ce_camera2d_vector_to_world(const ce_camera2d *camera, ce_v2 v);
-/* World-space size of the viewport (viewport / zoom) and its half extents. */
-ce_v2 ce_camera2d_view_size(const ce_camera2d *camera);
-ce_v2 ce_camera2d_half_extents(const ce_camera2d *camera);
-/* True when the world point projects inside the viewport (rotation aware). */
-bool ce_camera2d_contains_point(const ce_camera2d *camera, ce_v2 world);
-/* World positions of the viewport corners in order: top-left, top-right,
- * bottom-right, bottom-left. */
-void ce_camera2d_view_corners(const ce_camera2d *camera, ce_v2 corners[4]);
-/* Moves the camera so world_point projects to the given screen pixel
- * (rotation and zoom are kept; shake offset is preserved as an offset). */
-void ce_camera2d_focus(ce_camera2d *camera, ce_v2 world_point, float screen_x,
-                       float screen_y);
-/* Changes zoom while keeping world_point at the same screen position. */
-void ce_camera2d_zoom_around(ce_camera2d *camera, ce_v2 world_point, float new_zoom);
-/* Follow that leads the target by velocity * lookahead_seconds. */
-void ce_camera2d_follow_lookahead(ce_camera2d *camera, ce_v2 target, ce_v2 velocity,
-                                  float lookahead_seconds, ce_v2 deadzone,
-                                  float smooth_time, float dt);
-/* When enabled, world_to_screen()/parallax outputs are rounded to whole
- * pixels. Off by default. */
-void ce_camera2d_set_pixel_snap(ce_camera2d *camera, bool enabled);
-bool ce_camera2d_pixel_snap(const ce_camera2d *camera);
-
-/* Trauma-based screen shake. add_trauma() adds to a 0..1 trauma value;
- * update_shake(dt) decays it over time and recomputes the deterministic
- * offset/angle from shake_seed. Offset amplitude is trauma^2 * 24 / zoom
- * world units (about 24 pixels peak), angle up to about 0.08 rad. Shake is
- * applied by world_to_screen/screen_to_world/view automatically. */
-void ce_camera2d_add_trauma(ce_camera2d *camera, float amount);
-void ce_camera2d_update_shake(ce_camera2d *camera, float dt);
-void ce_camera2d_stop_shake(ce_camera2d *camera);
-float ce_camera2d_trauma(const ce_camera2d *camera);
-ce_v2 ce_camera2d_shake_offset(const ce_camera2d *camera);
-float ce_camera2d_shake_angle(const ce_camera2d *camera);
-void ce_camera2d_set_shake_seed(ce_camera2d *camera, uint32_t seed);
-
-/* ------------------------------------------------------------------------- */
-/* Tilemap (Beta 2)                                                          */
-/* ------------------------------------------------------------------------- */
-
-/* Cells store a 16-bit tile id (0 = empty) plus flags. Atlas tiles are laid
- * out left-to-right, top-to-bottom; tile id 1 is the top-left atlas cell.
- * Tilemaps are axis-aligned in world space with Y down. */
-#define CE_TILE_ID_MASK 0xFFFFu
-#define CE_TILE_FLAG_FLIP_H (1u << 16)
-#define CE_TILE_FLAG_FLIP_V (1u << 17)
-#define CE_TILE_FLAG_SOLID (1u << 18)
-
-typedef struct ce_tilemap_desc {
-    int width;           /* columns, 1..4096 */
-    int height;          /* rows, 1..4096 */
-    float tile_width;    /* world units, > 0 */
-    float tile_height;   /* world units, > 0 */
-    int atlas_columns;   /* atlas tiles per row, >= 1 */
-    int atlas_rows;      /* atlas tile rows, >= 1 */
-    ce_v2 origin;        /* world position of the top-left tile corner */
-} ce_tilemap_desc;
-
-typedef struct ce_tilemap ce_tilemap;
-
-/* Defaults: 16x16 tiles of 1x1, 8x8 atlas cells, origin (0,0). */
-ce_tilemap_desc ce_tilemap_desc_default(void);
-ce_tilemap *ce_tilemap_create(const ce_tilemap_desc *desc);
-void ce_tilemap_destroy(ce_tilemap *map);
-int ce_tilemap_width(const ce_tilemap *map);
-int ce_tilemap_height(const ce_tilemap *map);
-float ce_tilemap_tile_width(const ce_tilemap *map);
-float ce_tilemap_tile_height(const ce_tilemap *map);
-void ce_tilemap_set_origin(ce_tilemap *map, ce_v2 origin);
-ce_v2 ce_tilemap_origin(const ce_tilemap *map);
-bool ce_tilemap_in_bounds(const ce_tilemap *map, int x, int y);
-/* Setting tile_id 0 clears the cell (flags are dropped). */
-bool ce_tilemap_set_tile(ce_tilemap *map, int x, int y, int tile_id);
-bool ce_tilemap_set_tile_ex(ce_tilemap *map, int x, int y, int tile_id, uint32_t flags);
-/* Raw cell access: low 16 bits id, high bits CE_TILE_FLAG_*. */
-uint32_t ce_tilemap_cell(const ce_tilemap *map, int x, int y);
-int ce_tilemap_tile(const ce_tilemap *map, int x, int y);
-bool ce_tilemap_set_solid(ce_tilemap *map, int x, int y, bool solid);
-bool ce_tilemap_is_solid(const ce_tilemap *map, int x, int y);
-void ce_tilemap_clear(ce_tilemap *map);
-/* Fills a clipped rectangle; tile_id 0 clears cells. Returns cells written. */
-int ce_tilemap_fill_rect(ce_tilemap *map, int x, int y, int width, int height,
-                         int tile_id);
-bool ce_tilemap_world_to_tile(const ce_tilemap *map, ce_v2 world, int *x_out,
-                              int *y_out);
-/* World position of a tile's minimum corner and center. */
-ce_v2 ce_tilemap_tile_min(const ce_tilemap *map, int x, int y);
-ce_v2 ce_tilemap_tile_center(const ce_tilemap *map, int x, int y);
-bool ce_tilemap_is_solid_at(const ce_tilemap *map, ce_v2 world);
-/* True when the world-space AABB [min,max) overlaps any solid cell. */
-bool ce_tilemap_rect_overlaps_solid(const ce_tilemap *map, ce_v2 min, ce_v2 max);
-/* Moves an AABB (min corner + size) by delta, resolving X then Y against
- * solid tiles. Large deltas are swept cell by cell so thin walls are not
- * tunneled. Assumes the starting box does not overlap a solid tile. Writes
- * hit_x/hit_y (optional) when a collision clamped that axis and returns the
- * new min corner. */
-ce_v2 ce_tilemap_move_aabb(const ce_tilemap *map, ce_v2 min, ce_v2 size, ce_v2 delta,
-                           bool *hit_x, bool *hit_y);
-/* Draws the tiles visible to camera (all tiles when camera is NULL) using
- * the camera's position and zoom; camera rotation is ignored so tiles stay
- * axis-aligned. When atlas is NULL, tinted rectangles are drawn instead.
- * Flips swap UVs. Returns the number of non-empty tiles submitted (the
- * visible count when batcher is NULL). */
-int ce_tilemap_draw(const ce_tilemap *map, ce_batcher *batcher,
-                    const ce_texture *atlas, const ce_camera2d *camera,
-                    ce_color tint);
-
-/* ------------------------------------------------------------------------- */
 /* Developer console (Beta 2)                                                */
 /* ------------------------------------------------------------------------- */
 
@@ -4481,6 +4454,268 @@ void ce_sdf_mesh_free(ce_sdf_mesh *mesh);
 ce_mesh *ce_sdf_terrain_create_mesh(const ce_sdf_terrain *terrain);
 
 /* ------------------------------------------------------------------------- */
+/* Voxel grids                                                               */
+/* ------------------------------------------------------------------------- */
+
+/* Dense bounded 3D grids of uint16_t block ids. Id 0 (CE_VOXEL_EMPTY) is air;
+ * every other id is solid. Cell (x, y, z) spans the world-space box
+ * [origin + (x,y,z) * voxel_size, origin + (x+1,y+1,z+1) * voxel_size]. Each
+ * axis is capped at CE_VOXEL_MAX_DIM cells and the whole grid at
+ * CE_VOXEL_MAX_CELLS (32 MiB of block storage), keeping creation bounded. */
+
+#define CE_VOXEL_EMPTY 0u
+#define CE_VOXEL_MAX_DIM 1024
+#define CE_VOXEL_MAX_CELLS (16u * 1024u * 1024u)
+
+typedef struct ce_voxel_grid_desc {
+    int width;              /* cells along X, 1..CE_VOXEL_MAX_DIM */
+    int height;             /* cells along Y, 1..CE_VOXEL_MAX_DIM */
+    int depth;              /* cells along Z, 1..CE_VOXEL_MAX_DIM */
+    float voxel_size;       /* world size of one cell edge, > 0 */
+    ce_v3 origin;           /* world-space minimum corner of cell (0,0,0) */
+} ce_voxel_grid_desc;
+
+typedef struct ce_voxel_grid ce_voxel_grid;
+
+/* Result of ce_voxel_raycast(). Coordinates are cell indices; the normal is
+ * the integer face normal of the entered cell (all zero when the ray starts
+ * inside a solid cell). distance is along the normalized ray direction. */
+typedef struct ce_voxel_hit {
+    int x, y, z;
+    int normal_x, normal_y, normal_z;
+    uint16_t block;
+    float distance;
+    ce_v3 position;
+} ce_voxel_hit;
+
+/* CPU result of face-culled mesh extraction. Release with
+ * ce_voxel_mesh_free(). */
+typedef struct ce_voxel_mesh {
+    ce_vertex *vertices;
+    int vertex_count;
+    uint32_t *indices;
+    int index_count;
+} ce_voxel_mesh;
+
+/* 16 x 16 x 16 cells with voxel_size 1 and origin (0, 0, 0). */
+ce_voxel_grid_desc ce_voxel_grid_desc_default(void);
+/* Returns NULL for NULL, non-positive or out-of-range dimensions, a
+ * non-finite/non-positive voxel_size, non-finite origin or more than
+ * CE_VOXEL_MAX_CELLS cells. The new grid is all air. */
+ce_voxel_grid *ce_voxel_grid_create(const ce_voxel_grid_desc *desc);
+void ce_voxel_grid_destroy(ce_voxel_grid *grid);
+int ce_voxel_width(const ce_voxel_grid *grid);
+int ce_voxel_height(const ce_voxel_grid *grid);
+int ce_voxel_depth(const ce_voxel_grid *grid);
+float ce_voxel_voxel_size(const ce_voxel_grid *grid);
+ce_v3 ce_voxel_origin(const ce_voxel_grid *grid);
+ce_aabb ce_voxel_bounds(const ce_voxel_grid *grid);
+
+bool ce_voxel_in_bounds(const ce_voxel_grid *grid, int x, int y, int z);
+/* Reads a cell; out-of-bounds or NULL reads return CE_VOXEL_EMPTY. */
+uint16_t ce_voxel_get(const ce_voxel_grid *grid, int x, int y, int z);
+/* Writes a cell; returns false for NULL or out-of-bounds coordinates. */
+bool ce_voxel_set(ce_voxel_grid *grid, int x, int y, int z, uint16_t block);
+/* True when the in-bounds cell is non-empty; out-of-bounds/NULL is not solid. */
+bool ce_voxel_is_solid(const ce_voxel_grid *grid, int x, int y, int z);
+/* World <-> cell conversion. world_to_cell() returns false when the world
+ * point lies outside the grid AABB; cell_min()/cell_center() return the world
+ * minimum corner and centre of any cell coordinate (even out of bounds). */
+bool ce_voxel_world_to_cell(const ce_voxel_grid *grid, ce_v3 world, int *x_out,
+                            int *y_out, int *z_out);
+ce_v3 ce_voxel_cell_min(const ce_voxel_grid *grid, int x, int y, int z);
+ce_v3 ce_voxel_cell_center(const ce_voxel_grid *grid, int x, int y, int z);
+bool ce_voxel_is_solid_at(const ce_voxel_grid *grid, ce_v3 world);
+
+/* Fills and fill_box() write without checking the previous value and return
+ * the number of in-bounds cells written (0 for NULL/invalid arguments).
+ * fill_box() takes a minimum cell coordinate and a cell count per axis,
+ * clipping to the grid. fill_sphere() takes a world-space centre and radius
+ * and writes every cell whose centre lies within the sphere. */
+int ce_voxel_fill(ce_voxel_grid *grid, uint16_t block);
+int ce_voxel_fill_box(ce_voxel_grid *grid, int x, int y, int z, int width, int height,
+                      int depth, uint16_t block);
+int ce_voxel_fill_sphere(ce_voxel_grid *grid, ce_v3 center, float radius,
+                         uint16_t block);
+/* Clears the grid, then fills every XZ column from y = 0 up to a height in
+ * [base_level, base_level + amplitude] derived from 4-octave fBm of ce_noise2
+ * at (x * frequency, z * frequency). Returns the number of solid cells
+ * written, or 0 for invalid arguments/block 0. */
+int ce_voxel_fill_terrain(ce_voxel_grid *grid, uint32_t seed, int base_level,
+                          int amplitude, float frequency, uint16_t block);
+
+/* Casts a ray through the grid using Amanatides-Woo voxel traversal. The
+ * direction is normalized internally; max_distance is in world units. An
+ * origin already inside a solid cell hits at distance 0 with a zero normal.
+ * Returns false on invalid arguments, no hit or when the first hit lies past
+ * max_distance. hit may be NULL to test for occlusion. */
+bool ce_voxel_raycast(const ce_voxel_grid *grid, ce_v3 origin, ce_v3 direction,
+                      float max_distance, ce_voxel_hit *hit);
+
+/* Extracts every face of a solid cell that borders air or the outside of the
+ * grid (one quad per exposed face, no greedy merging). Each quad has its own
+ * four vertices, a unit axis-aligned outward normal and 0..1 UVs; triangles
+ * wind counter-clockwise when viewed from outside. Returns false and leaves
+ * out zeroed for NULL, an empty grid or allocation failure. */
+bool ce_voxel_extract_mesh(const ce_voxel_grid *grid, ce_voxel_mesh *out);
+void ce_voxel_mesh_free(ce_voxel_mesh *mesh);
+/* Uploads the extracted mesh through ce_mesh_create(). Requires a current
+ * OpenGL context; returns NULL on failure. */
+ce_mesh *ce_voxel_create_mesh(const ce_voxel_grid *grid);
+
+/* True when the world-space AABB [min, min + size] overlaps any solid cell
+ * inside the grid. Non-positive/non-finite extents return false. */
+bool ce_voxel_aabb_overlaps_solid(const ce_voxel_grid *grid, ce_v3 min, ce_v3 size);
+
+/* Moves a world-space AABB by delta, resolving collisions against solid cells
+ * one axis at a time (X, then Z, then Y). Returns the resolved minimum corner.
+ * hit_x/hit_y/hit_z (optional) are set when that axis was stopped by a solid
+ * cell. AABBs are never clamped to the grid bounds: cells outside the grid
+ * are open air. Invalid arguments return min unchanged with no hits. */
+ce_v3 ce_voxel_move_aabb(const ce_voxel_grid *grid, ce_v3 min, ce_v3 size, ce_v3 delta,
+                         bool *hit_x, bool *hit_y, bool *hit_z);
+
+/* --- Chunk streaming ------------------------------------------------------ */
+
+/* Streamed voxel worlds partition the infinite voxel grid into fixed
+ * CE_VOXEL_CHUNK_SIZE^3 chunks of uint16_t block ids (id 0 is air). Chunks are
+ * allocated sparsely in a world and loaded/evicted around a focus point in
+ * XZ with a fixed vertical chunk range. World-space block (x,y,z) maps to
+ * chunk (floor_div(x,16), floor_div(y,16), floor_div(z,16)) and local
+ * coordinate (x - cx*16, ...). World-space position of block (0,0,0)'s
+ * minimum corner is desc.origin. */
+
+#define CE_VOXEL_CHUNK_SIZE 16
+#define CE_VOXEL_CHUNK_CELLS (CE_VOXEL_CHUNK_SIZE * CE_VOXEL_CHUNK_SIZE * CE_VOXEL_CHUNK_SIZE)
+#define CE_VOXEL_WORLD_MAX_VIEW 32
+#define CE_VOXEL_WORLD_MAX_LAYERS 64
+#define CE_VOXEL_WORLD_MAX_CHUNKS 65536
+
+typedef struct ce_voxel_chunk ce_voxel_chunk;
+typedef struct ce_voxel_world ce_voxel_world;
+
+/* Called when a chunk is first created by ce_voxel_world_update() or
+ * ce_voxel_world_ensure_chunk(). The chunk starts as all air; populating it
+ * directly through ce_voxel_chunk_set()/ce_voxel_chunk_fill() is intended
+ * (do not keep the pointer after returning). The callback must not call back
+ * into ce_voxel_world_* on the same world. */
+typedef void (*ce_voxel_generate_fn)(ce_voxel_chunk *chunk, void *user);
+
+typedef struct ce_voxel_world_desc {
+    float voxel_size;               /* world size of one block edge, > 0 */
+    ce_v3 origin;                   /* world-space minimum corner of block (0,0,0) */
+    int view_radius;                /* XZ chunk radius, 0..CE_VOXEL_WORLD_MAX_VIEW */
+    int min_chunk_y;                /* inclusive lowest resident chunk layer */
+    int max_chunk_y;                /* inclusive highest resident chunk layer */
+    ce_voxel_generate_fn generator; /* optional; NULL leaves chunks empty */
+    void *generator_user;
+} ce_voxel_world_desc;
+
+typedef struct ce_voxel_world_stats {
+    int resident_chunks;
+    int dirty_chunks;               /* chunks needing a GPU mesh rebuild */
+    int loaded_chunks;              /* total chunks created since world creation */
+    int evicted_chunks;             /* total chunks evicted since world creation */
+} ce_voxel_world_stats;
+
+/* 1 voxel unit per block, origin zero, view_radius 4, chunk Y range 0..1. */
+ce_voxel_world_desc ce_voxel_world_desc_default(void);
+/* Returns NULL for invalid desc fields, a range with more than
+ * CE_VOXEL_WORLD_MAX_LAYERS layers, or an origin/voxel_size that is not
+ * finite. */
+ce_voxel_world *ce_voxel_world_create(const ce_voxel_world_desc *desc);
+/* Destroys all resident chunks and any chunk meshes owned by the world. */
+void ce_voxel_world_destroy(ce_voxel_world *world);
+float ce_voxel_world_voxel_size(const ce_voxel_world *world);
+ce_v3 ce_voxel_world_origin(const ce_voxel_world *world);
+int ce_voxel_world_resident_count(const ce_voxel_world *world);
+void ce_voxel_world_get_stats(const ce_voxel_world *world, ce_voxel_world_stats *out);
+
+/* Floor-division conversion between world positions and chunk coordinates
+ * (works for negative coordinates). */
+void ce_voxel_world_position_to_chunk(const ce_voxel_world *world, ce_v3 world_pos,
+                                      int *cx, int *cy, int *cz);
+void ce_voxel_world_block_to_chunk(const ce_voxel_world *world, int x, int y, int z,
+                                   int *cx, int *cy, int *cz, int *lx, int *ly, int *lz);
+
+/* Chunk identity and geometry. origin is the chunk's minimum corner in world
+ * space; bounds is its world-space AABB. */
+int ce_voxel_chunk_cx(const ce_voxel_chunk *chunk);
+int ce_voxel_chunk_cy(const ce_voxel_chunk *chunk);
+int ce_voxel_chunk_cz(const ce_voxel_chunk *chunk);
+ce_v3 ce_voxel_chunk_origin(const ce_voxel_chunk *chunk);
+ce_aabb ce_voxel_chunk_bounds(const ce_voxel_chunk *chunk);
+/* Local coordinates are 0..15. get() returns air out of bounds/NULL. set()
+ * returns false out of bounds/NULL. Chunk edits do not automatically mark a
+ * world's chunk dirty; prefer ce_voxel_world_set() for resident edits. */
+uint16_t ce_voxel_chunk_get(const ce_voxel_chunk *chunk, int x, int y, int z);
+bool ce_voxel_chunk_set(ce_voxel_chunk *chunk, int x, int y, int z, uint16_t block);
+void ce_voxel_chunk_fill(ce_voxel_chunk *chunk, uint16_t block);
+
+/* Lookup/ensure a chunk. find returns NULL when not resident. ensure loads it
+ * immediately (calling the generator when newly created) and marks seam
+ * neighbours dirty; it fails on invalid coordinates, out-of-range Y or when
+ * the resident cap CE_VOXEL_WORLD_MAX_CHUNKS is reached. */
+const ce_voxel_chunk *ce_voxel_world_find_chunk(const ce_voxel_world *world,
+                                                int cx, int cy, int cz);
+ce_voxel_chunk *ce_voxel_world_ensure_chunk(ce_voxel_world *world, int cx, int cy,
+                                            int cz);
+
+/* Global block coordinates. world_get() returns air for missing chunks or
+ * non-finite world positions. world_set() edits a resident chunk, marks it
+ * and any resident face-neighbour across a chunk border dirty, and returns
+ * false when the target chunk is not resident (call ensure first). */
+uint16_t ce_voxel_world_get(const ce_voxel_world *world, int x, int y, int z);
+bool ce_voxel_world_set(ce_voxel_world *world, int x, int y, int z, uint16_t block);
+uint16_t ce_voxel_world_get_at(const ce_voxel_world *world, ce_v3 world_pos);
+/* AABB overlap against resident chunks only; missing chunks are air. */
+bool ce_voxel_world_aabb_overlaps_solid(const ce_voxel_world *world, ce_v3 min,
+                                        ce_v3 size);
+
+/* Streams the world around focus: evicts resident chunks outside the XZ
+ * view radius or vertical range, then loads missing chunks nearest-first
+ * (ring distance in XZ, then vertical proximity to the focus chunk) up to
+ * load_budget newly created chunks. A load_budget <= 0 loads the full view.
+ * Returns the number of chunks newly loaded. Evicted chunks' meshes are
+ * destroyed and exposed seam neighbours are marked dirty. */
+int ce_voxel_world_update(ce_voxel_world *world, ce_v3 focus, int load_budget);
+int ce_voxel_world_dirty_count(const ce_voxel_world *world);
+
+/* --- GPU compute greedy meshing ------------------------------------------- */
+
+/* One portable GLSL compute kernel (no architecture-specific variants),
+ * dispatched over 16x16 chunk slices. Exposed faces are greedily merged into
+ * rectangles per slice and written as ce_vertex-compatible quads (32 bytes)
+ * with outward normals and CCW winding. Vertices are chunk-local coordinates
+ * (multiply by voxel_size), and UVs span 0..width/height in block units so
+ * textures tile per block. Neighbouring resident chunks supply a one-block
+ * halo so chunk borders cull seamlessly. Requires OpenGL 4.3+ compute. */
+typedef struct ce_voxel_gpu_mesher ce_voxel_gpu_mesher;
+
+ce_voxel_gpu_mesher *ce_voxel_gpu_mesher_create(void);
+void ce_voxel_gpu_mesher_destroy(ce_voxel_gpu_mesher *mesher);
+bool ce_voxel_gpu_mesher_valid(const ce_voxel_gpu_mesher *mesher);
+
+/* Builds a fresh GPU mesh for one resident chunk, replacing any mesh already
+ * owned by that chunk and clearing its dirty flag. The returned mesh is owned
+ * by the world and freed on eviction/destruction or replacement; it has no CPU
+ * vertex/index copy (render-only: ce_mesh_raycast() returns false for it).
+ * Its vertices are in chunk-local coordinates; place it at
+ * ce_voxel_chunk_origin(chunk). Returns NULL for NULL/invalid arguments, a
+ * missing chunk, an empty chunk (dirty flag is still cleared and any previous
+ * mesh removed) or GPU failure (leaving any previous mesh and dirty flag
+ * untouched). */
+ce_mesh *ce_voxel_world_gpu_mesh_chunk(ce_voxel_world *world,
+                                       ce_voxel_gpu_mesher *mesher, int cx, int cy,
+                                       int cz);
+/* Rebuilds dirty chunk meshes in world order, at most max_chunks (<= 0 means
+ * all), stopping early on GPU failure. Returns the number of chunks meshed. */
+int ce_voxel_world_sync_meshes(ce_voxel_world *world, ce_voxel_gpu_mesher *mesher,
+                               int max_chunks);
+/* Returns the chunk's current owned mesh, or NULL when none was built. */
+ce_mesh *ce_voxel_world_chunk_mesh(const ce_voxel_world *world, int cx, int cy, int cz);
+
+/* ------------------------------------------------------------------------- */
 /* Job system, parallel loops and deferred calls                             */
 /* ------------------------------------------------------------------------- */
 
@@ -4695,161 +4930,6 @@ bool ce_audio_mixer_effect_enabled(const ce_audio_mixer *mixer, int bus, int ind
  * after stopping playback or changing scenes). Voice dry/wet routing is not
  * changed and delay lines keep their allocation. */
 void ce_audio_mixer_reset_effects(ce_audio_mixer *mixer);
-
-/* ------------------------------------------------------------------------- */
-/* 2D rigid-body physics (circles and oriented boxes)                        */
-/* ------------------------------------------------------------------------- */
-
-/* A compact impulse-based 2D physics world for platformers, top-down games
- * and 2D tools. Bodies are circles or oriented boxes (rotation is simulated
- * with angular velocity and torque). Three body types exist: static (never
- * moves), dynamic (gravity, forces and collisions) and kinematic (moves by
- * its velocity but is not affected by forces or collisions). Collisions use
- * layers and masks (a pair collides when (a.layer & b.mask) and
- * (b.layer & a.mask) are both non-zero) and are resolved with sequential
- * impulses, Coulomb friction and positional correction.
- *
- * Sensors (is_sensor = true) never collide, push or move; they report
- * overlaps with non-sensor bodies through the sensor callback (sensor-sensor
- * pairs are ignored). The callback fires once on entry
- * (entered = true) and once on exit (entered = false) for each pair. Contact
- * callbacks fire for every contact point of every non-sensor collision each
- * step, with the normal pointing from body_a toward body_b.
- *
- * Worlds are deterministic for a fixed call sequence, use no global state,
- * and are runtime-only (not serialized). Handles are unique for the lifetime
- * of the world and are never reused. Units are meters and seconds; angles
- * are radians, counter-clockwise. */
-
-#define CE_PHYSICS2D_MAX_BODIES 1024
-#define CE_PHYSICS2D_MAX_JOINTS 128
-#define CE_PHYSICS2D_DEFAULT_ITERATIONS 8
-
-typedef enum ce_physics2d_body_type {
-    CE_PHYSICS2D_STATIC = 0,
-    CE_PHYSICS2D_DYNAMIC,
-    CE_PHYSICS2D_KINEMATIC
-} ce_physics2d_body_type;
-
-typedef enum ce_physics2d_shape_type {
-    CE_PHYSICS2D_CIRCLE = 0,
-    CE_PHYSICS2D_BOX
-} ce_physics2d_shape_type;
-
-typedef struct ce_physics2d_body_desc {
-    ce_physics2d_body_type type;      /* default DYNAMIC */
-    ce_physics2d_shape_type shape;    /* default CIRCLE */
-    ce_v2 position;                   /* default (0, 0) */
-    float angle;                      /* radians; default 0 */
-    ce_v2 velocity;                   /* default (0, 0) */
-    float angular_velocity;           /* radians/second; default 0 */
-    float radius;                     /* circle radius; default 0.5 */
-    ce_v2 half_extents;               /* box half size; default (0.5, 0.5) */
-    float density;                    /* mass = density * area; default 1 */
-    float mass;                       /* > 0 overrides the density-derived mass */
-    float restitution;                /* 0..1 bounce; default 0.2 */
-    float friction;                   /* 0..1 Coulomb friction; default 0.4 */
-    float linear_damping;             /* per-second velocity damping; default 0 */
-    float angular_damping;            /* per-second spin damping; default 0 */
-    bool use_gravity;                 /* default true */
-    bool is_sensor;                   /* non-solid overlap volume */
-    uint32_t layer;                   /* default 1 */
-    uint32_t mask;                    /* default 0xFFFFFFFF */
-} ce_physics2d_body_desc;
-
-typedef struct ce_physics2d ce_physics2d;
-
-typedef void (*ce_physics2d_sensor_fn)(ce_physics2d *world, int sensor, int other,
-                                       bool entered, void *user);
-typedef void (*ce_physics2d_contact_fn)(ce_physics2d *world, int body_a, int body_b,
-                                        ce_v2 point, ce_v2 normal, float depth,
-                                        void *user);
-
-typedef struct ce_physics2d_hit {
-    int body;         /* handle of the first body hit, or -1 when missed */
-    ce_v2 point;      /* world-space impact point */
-    ce_v2 normal;     /* unit surface normal facing the ray */
-    float fraction;   /* 0..1 along the tested segment */
-} ce_physics2d_hit;
-
-ce_physics2d_body_desc ce_physics2d_body_desc_default(void);
-ce_physics2d *ce_physics2d_create(void);
-void ce_physics2d_destroy(ce_physics2d *world);
-/* Adds a body and returns its handle (>= 0), or -1 on failure. */
-int ce_physics2d_add_body(ce_physics2d *world, const ce_physics2d_body_desc *desc);
-/* Removes a body and any joints attached to it. */
-bool ce_physics2d_remove_body(ce_physics2d *world, int body);
-bool ce_physics2d_body_exists(const ce_physics2d *world, int body);
-int ce_physics2d_body_count(const ce_physics2d *world);
-
-void ce_physics2d_set_gravity(ce_physics2d *world, ce_v2 gravity); /* default (0, -9.81) */
-ce_v2 ce_physics2d_gravity(const ce_physics2d *world);
-/* 1..64 velocity solver iterations per step; default 8. */
-void ce_physics2d_set_solver_iterations(ce_physics2d *world, int iterations);
-void ce_physics2d_set_contact_callback(ce_physics2d *world,
-                                       ce_physics2d_contact_fn callback, void *user);
-void ce_physics2d_set_sensor_callback(ce_physics2d *world,
-                                      ce_physics2d_sensor_fn callback, void *user);
-
-/* Advances the world by dt seconds (clamped to 0..0.1 s; non-positive values
- * do nothing). Gravity and accumulated forces are applied to dynamic bodies,
- * velocities integrated, contacts and joints solved, positions updated and
- * sensor enter/exit events emitted. Forces and torques from apply_force /
- * apply_torque are cleared at the end of the step. */
-void ce_physics2d_step(ce_physics2d *world, float dt);
-
-ce_v2 ce_physics2d_body_position(const ce_physics2d *world, int body);
-float ce_physics2d_body_angle(const ce_physics2d *world, int body);
-ce_v2 ce_physics2d_body_velocity(const ce_physics2d *world, int body);
-float ce_physics2d_body_angular_velocity(const ce_physics2d *world, int body);
-float ce_physics2d_body_mass(const ce_physics2d *world, int body);
-bool ce_physics2d_set_body_position(ce_physics2d *world, int body, ce_v2 position);
-bool ce_physics2d_set_body_angle(ce_physics2d *world, int body, float angle);
-bool ce_physics2d_set_body_velocity(ce_physics2d *world, int body, ce_v2 velocity);
-bool ce_physics2d_set_body_angular_velocity(ce_physics2d *world, int body,
-                                            float angular_velocity);
-/* Adds to the body's accumulated force/torque for the next step. Dynamic
- * bodies only; returns false for other bodies. */
-bool ce_physics2d_apply_force(ce_physics2d *world, int body, ce_v2 force);
-bool ce_physics2d_apply_torque(ce_physics2d *world, int body, float torque);
-/* Instant velocity changes, scaled by inverse mass/inertia. Static, kinematic
- * and sensor bodies ignore impulses and return false. */
-bool ce_physics2d_apply_impulse(ce_physics2d *world, int body, ce_v2 impulse);
-bool ce_physics2d_apply_impulse_at(ce_physics2d *world, int body, ce_v2 impulse,
-                                   ce_v2 world_point);
-
-/* Ray query: hits the nearest body whose layer overlaps mask. Sensors are
- * skipped unless include_sensors is true. direction need not be normalized;
- * max_distance <= 0 or a zero direction returns false. */
-bool ce_physics2d_raycast(const ce_physics2d *world, ce_v2 origin, ce_v2 direction,
-                          float max_distance, uint32_t mask, bool include_sensors,
-                          ce_physics2d_hit *out_hit);
-/* Area queries: writes up to max_bodies handles into out_bodies and returns
- * the number written. Missing out_bodies (with max_bodies > 0) or invalid
- * radius/extents returns 0. Sensors are skipped unless include_sensors. */
-int ce_physics2d_overlap_circle(const ce_physics2d *world, ce_v2 center, float radius,
-                                uint32_t mask, bool include_sensors,
-                                int *out_bodies, int max_bodies);
-int ce_physics2d_overlap_box(const ce_physics2d *world, ce_v2 center, ce_v2 half_extents,
-                             uint32_t mask, bool include_sensors,
-                             int *out_bodies, int max_bodies);
-
-/* Joints. Anchors are world-space points at creation and are stored in each
- * body's local frame. Pass body_b = -1 to attach to a fixed world anchor at
- * anchor_b. A pin joint keeps the two anchors together; a distance joint
- * keeps them at rest_length (current distance when rest_length < 0); a spring
- * joint pulls them toward rest_length with stiffness (force per meter of
- * stretch) and damping (force per meter/second). Connected bodies keep
- * colliding with each other. Joints return a handle (>= 0) or -1. */
-int ce_physics2d_add_pin_joint(ce_physics2d *world, int body_a, ce_v2 anchor_a,
-                               int body_b, ce_v2 anchor_b);
-int ce_physics2d_add_distance_joint(ce_physics2d *world, int body_a, ce_v2 anchor_a,
-                                    int body_b, ce_v2 anchor_b, float rest_length);
-int ce_physics2d_add_spring_joint(ce_physics2d *world, int body_a, ce_v2 anchor_a,
-                                  int body_b, ce_v2 anchor_b, float rest_length,
-                                  float stiffness, float damping);
-bool ce_physics2d_remove_joint(ce_physics2d *world, int joint);
-int ce_physics2d_joint_count(const ce_physics2d *world);
 
 /* ---- Networking ---------------------------------------------------------
  *
@@ -5232,110 +5312,46 @@ void ce_bt_reset(ce_bt *tree);
 bool ce_bt_reset_node(ce_bt *tree, int node);
 
 /* ------------------------------------------------------------------------- */
-/* Steering agents (RC4)                                                     */
+/* 3D navigation graph (waypoints and A*)                                     */
 /* ------------------------------------------------------------------------- */
 
-/* Portable 2D steering for agents moving on the XZ/XY ground plane. Every
- * behaviour returns a steering force (already clamped to max_force, except
- * where noted) and never mutates the agent; ce_steering_apply() integrates a
- * force. Handles start at 1 and are never reused. Neighbour searches only
- * consider agents whose layers and masks match both ways:
- * (a.layer & b.mask) && (b.layer & a.mask). */
-#define CE_STEERING_MAX_AGENTS 256
-#define CE_STEERING_MAX_NEIGHBORS 64
+/* A fixed-capacity weighted graph of world-space waypoints for 3D AI
+ * pathfinding. Nodes are handle-indexed (>= 1) and handles are not reused;
+ * edges are directed and carry a positive cost (non-positive cost uses the
+ * Euclidean node distance, minimum 1e-6). Runtime-only and not serialized. */
+#define CE_NAVGRAPH_MAX_NODES 256
+#define CE_NAVGRAPH_MAX_EDGES 1024
+typedef struct ce_navgraph ce_navgraph;
 
-typedef struct ce_steering ce_steering;
+ce_navgraph *ce_navgraph_create(void);
+void ce_navgraph_destroy(ce_navgraph *graph);
+/* Adds a node and returns its handle, or -1 on failure. */
+int ce_navgraph_add_node(ce_navgraph *graph, ce_v3 position);
+/* Removes a node and every edge attached to it. */
+bool ce_navgraph_remove_node(ce_navgraph *graph, int node);
+bool ce_navgraph_set_node_position(ce_navgraph *graph, int node, ce_v3 position);
+bool ce_navgraph_node_position(const ce_navgraph *graph, int node, ce_v3 *out);
+int ce_navgraph_node_count(const ce_navgraph *graph);
+int ce_navgraph_edge_count(const ce_navgraph *graph);
 
-typedef struct ce_steering_agent_desc {
-    ce_v2 position;         /* default (0, 0) */
-    ce_v2 velocity;         /* default (0, 0) */
-    float max_speed;        /* default 4 */
-    float max_force;        /* default 8 */
-    float mass;             /* default 1, must be > 0 */
-    float radius;           /* default 0.5, must be > 0 */
-    float slow_radius;      /* arrive deceleration distance, default 2 */
-    float wander_radius;    /* default 1 */
-    float wander_distance;  /* default 2 */
-    uint32_t wander_seed;   /* default 0, seeds the deterministic wander RNG */
-    uint32_t layer;         /* default 1 */
-    uint32_t mask;          /* default 0xFFFFFFFF */
-} ce_steering_agent_desc;
-
-typedef struct ce_steering_crowd_desc {
-    float neighbor_radius;    /* default 3 */
-    int max_neighbors;        /* default 8, clamped to 1..64 */
-    float separation_weight;  /* default 1.5 */
-    float alignment_weight;   /* default 0.5 */
-    float cohesion_weight;    /* default 0.3 */
-} ce_steering_crowd_desc;
-
-ce_steering *ce_steering_create(void);
-void ce_steering_destroy(ce_steering *steering);
-ce_steering_agent_desc ce_steering_agent_desc_default(void);
-ce_steering_crowd_desc ce_steering_crowd_desc_default(void);
-int ce_steering_add_agent(ce_steering *steering, const ce_steering_agent_desc *desc);
-bool ce_steering_remove_agent(ce_steering *steering, int agent);
-bool ce_steering_agent_exists(const ce_steering *steering, int agent);
-int ce_steering_agent_count(const ce_steering *steering);
-ce_v2 ce_steering_agent_position(const ce_steering *steering, int agent);
-ce_v2 ce_steering_agent_velocity(const ce_steering *steering, int agent);
-bool ce_steering_set_agent_position(ce_steering *steering, int agent, ce_v2 position);
-bool ce_steering_set_agent_velocity(ce_steering *steering, int agent, ce_v2 velocity);
-
-/* Individual behaviours; all return (0, 0) for an invalid agent. */
-ce_v2 ce_steering_seek(const ce_steering *steering, int agent, ce_v2 target);
-/* Desired velocity points directly away from target at max_speed. */
-ce_v2 ce_steering_flee(const ce_steering *steering, int agent, ce_v2 target);
-/* Like seek, but speed scales by distance/slow_radius inside that radius. */
-ce_v2 ce_steering_arrive(const ce_steering *steering, int agent, ce_v2 target);
-/* Aims at target_position + target_velocity * lead, where lead is the current
- * distance divided by max_speed (at least 0.25 s). */
-ce_v2 ce_steering_pursue(const ce_steering *steering, int agent, ce_v2 target_position,
-                         ce_v2 target_velocity);
-/* Flees from the predicted target position used by pursue. */
-ce_v2 ce_steering_evade(const ce_steering *steering, int agent, ce_v2 target_position,
-                        ce_v2 target_velocity);
-/* Advances the agent's wander RNG and angle once per call and seeks a target
- * on a circle ahead of the agent, so repeated calls with the same seed and
- * starting state are reproducible. */
-ce_v2 ce_steering_wander(ce_steering *steering, int agent);
-/* Nearest matching neighbours within radius (excluding the agent), sorted by
- * distance then handle. Returns the number written (up to capacity). */
-int ce_steering_neighbors(const ce_steering *steering, int agent, float radius,
-                          int *out_agents, int capacity);
-/* Pushes away from neighbours closer than the sum of both radii, weighted by
- * (1 - distance/sum) and scaled to max_speed before becoming a steering force. */
-ce_v2 ce_steering_separation(const ce_steering *steering, int agent, float neighbor_radius,
-                             int max_neighbors);
-/* Steers toward the average velocity of up to max_neighbors neighbours. */
-ce_v2 ce_steering_alignment(const ce_steering *steering, int agent, float neighbor_radius,
-                            int max_neighbors);
-/* Seeks the centre of mass of up to max_neighbors neighbours. */
-ce_v2 ce_steering_cohesion(const ce_steering *steering, int agent, float neighbor_radius,
-                           int max_neighbors);
-/* Weighted sum of separation, alignment and cohesion, clamped to max_force.
- * Writes the number of neighbours considered to *neighbor_count (optional). */
-ce_v2 ce_steering_crowd(const ce_steering *steering, int agent,
-                        const ce_steering_crowd_desc *desc, int *neighbor_count);
-/* Circle obstacles at centers[i] with radii[i] (both arrays of count entries,
- * count >= 0). Predicts the agent moving along its current velocity for
- * look_ahead seconds, expands each obstacle by the agent radius, and steers
- * away from the nearest encroaching obstacle. Obstacles already overlapping
- * the agent are avoided regardless of velocity. */
-ce_v2 ce_steering_avoid_obstacles(const ce_steering *steering, int agent,
-                                  const ce_v2 *centers, const float *radii, int count,
-                                  float look_ahead);
-/* Follows a waypoint polyline. Advances *waypoint once the agent is within
- * tolerance of the current waypoint; returns seek (or arrive on the final
- * waypoint). At or past the end it returns (0, 0) and leaves *waypoint at
- * count. */
-ce_v2 ce_steering_follow_path(const ce_steering *steering, int agent,
-                              const ce_v2 *path, int count, int *waypoint,
-                              float tolerance);
-/* Integrates force: clamp |force| to max_force, velocity += force/mass * dt,
- * clamp speed to max_speed, position += velocity * dt. Non-finite forces are
- * ignored; dt is clamped to >= 0. Returns the new velocity. */
-ce_v2 ce_steering_apply(ce_steering *steering, int agent, ce_v2 force, float dt);
+bool ce_navgraph_add_edge(ce_navgraph *graph, int from, int to, float cost);
+/* Adds both directions with the same cost. Fails without changing the graph
+ * when either direction cannot be stored. */
+bool ce_navgraph_add_bidirectional_edge(ce_navgraph *graph, int from, int to,
+                                        float cost);
+bool ce_navgraph_remove_edge(ce_navgraph *graph, int from, int to);
+bool ce_navgraph_has_edge(const ce_navgraph *graph, int from, int to);
+/* Nearest node to position within max_distance (negative means unlimited), or
+ * -1 when the graph is empty. Ties pick the lower handle. */
+int ce_navgraph_nearest_node(const ce_navgraph *graph, ce_v3 position,
+                             float max_distance);
+/* A* path from start to goal through directed edges. Writes node handles
+ * start..goal into out_path (at most capacity entries) and returns the node
+ * count (> 0), or 0 when unreachable, capacity is too small or arguments are
+ * invalid. start == goal returns 1 with start. out_cost, when non-NULL,
+ * receives the total edge cost. */
+int ce_navgraph_find_path(const ce_navgraph *graph, int start, int goal,
+                          int *out_path, int capacity, float *out_cost);
 
 /* ------------------------------------------------------------------------- */
 /* Card decks (RC5)                                                          */
@@ -5546,137 +5562,6 @@ bool ce_savegame_delete(const char *directory, const char *slot);
  * returns the number written (never more than capacity). Invalid or corrupt
  * files are skipped. */
 int ce_savegame_list(const char *directory, ce_savegame_meta *out_meta, int capacity);
-
-/* ------------------------------------------------------------------------- */
-/* Sprite-sheet animation (RC5)                                              */
-/* ------------------------------------------------------------------------- */
-
-/* A sheet is a row-major grid of equal frames (frame 0 is the top-left cell
- * in UV space with v growing downward). Clips reference sheet frames with
- * per-frame durations in seconds, loop or play once, and carry named events
- * attached to clip-frame indices. Events fire when playback advances onto a
- * frame (including the frame entered after a loop wrap); play() and seek() do
- * not fire events. */
-#define CE_SPRITE_MAX_FRAMES 64
-#define CE_SPRITE_MAX_EVENTS 16
-#define CE_SPRITE_NAME_LENGTH 32
-
-typedef struct ce_sprite_sheet ce_sprite_sheet;
-typedef struct ce_sprite_anim ce_sprite_anim;
-typedef struct ce_sprite_player ce_sprite_player;
-
-typedef struct ce_sprite_event {
-    char name[CE_SPRITE_NAME_LENGTH];
-    int clip_frame;
-} ce_sprite_event;
-
-typedef struct ce_sprite_clip_desc {
-    char name[CE_SPRITE_NAME_LENGTH];
-    int frames[CE_SPRITE_MAX_FRAMES];
-    float durations[CE_SPRITE_MAX_FRAMES];
-    int frame_count;
-    bool loop;
-    int event_count;
-    ce_sprite_event events[CE_SPRITE_MAX_EVENTS];
-} ce_sprite_clip_desc;
-
-typedef void (*ce_sprite_event_fn)(ce_sprite_player *player, const char *event,
-                                   int clip_frame, void *user);
-
-ce_sprite_sheet *ce_sprite_sheet_create(int columns, int rows);
-void ce_sprite_sheet_destroy(ce_sprite_sheet *sheet);
-int ce_sprite_sheet_columns(const ce_sprite_sheet *sheet);
-int ce_sprite_sheet_rows(const ce_sprite_sheet *sheet);
-int ce_sprite_sheet_frame_count(const ce_sprite_sheet *sheet);
-bool ce_sprite_sheet_frame_uv(const ce_sprite_sheet *sheet, int frame, float *u0,
-                              float *v0, float *u1, float *v1);
-
-/* Default descriptor: name "clip", loop true, no frames/events. */
-ce_sprite_clip_desc ce_sprite_clip_desc_default(void);
-/* Validates the descriptor against the sheet: frame_count 1..64, every frame
- * index inside the sheet, non-finite or non-positive durations become 0.1 s.
- * Out-of-range events are dropped (event_count is compacted). Returns NULL on
- * invalid arguments. The clip does not own the sheet. */
-ce_sprite_anim *ce_sprite_anim_create(const ce_sprite_sheet *sheet,
-                                      const ce_sprite_clip_desc *desc);
-void ce_sprite_anim_destroy(ce_sprite_anim *anim);
-const char *ce_sprite_anim_name(const ce_sprite_anim *anim);
-int ce_sprite_anim_frame_count(const ce_sprite_anim *anim);
-float ce_sprite_anim_duration(const ce_sprite_anim *anim);
-bool ce_sprite_anim_loops(const ce_sprite_anim *anim);
-int ce_sprite_anim_event_count(const ce_sprite_anim *anim);
-bool ce_sprite_anim_event_at(const ce_sprite_anim *anim, int index,
-                             ce_sprite_event *out_event);
-
-/* Players reference (do not own) a clip and its sheet. A new player starts at
- * clip frame 0, stopped (playing false, finished false). */
-ce_sprite_player *ce_sprite_player_create(const ce_sprite_anim *anim);
-void ce_sprite_player_destroy(ce_sprite_player *player);
-/* Switches clip and resets to frame 0, stopped. */
-bool ce_sprite_player_set_anim(ce_sprite_player *player, const ce_sprite_anim *anim);
-/* play() rewinds to frame 0 and starts playback; pause() keeps position;
- * resume() continues without rewinding; stop() rewinds and stops. */
-void ce_sprite_player_play(ce_sprite_player *player);
-void ce_sprite_player_pause(ce_sprite_player *player);
-void ce_sprite_player_resume(ce_sprite_player *player);
-void ce_sprite_player_stop(ce_sprite_player *player);
-/* Seeks within [0, duration]; a seek before the end clears finished. */
-bool ce_sprite_player_seek(ce_sprite_player *player, float seconds);
-/* Non-finite or negative speed becomes 0; default 1. */
-void ce_sprite_player_set_speed(ce_sprite_player *player, float speed);
-float ce_sprite_player_speed(const ce_sprite_player *player);
-/* Advances playback by dt * speed (negative/non-finite dt does nothing),
- * fires frame-entry events in order and returns how many fired. A one-shot
- * clip stops at the end with finished true; looping clips wrap. */
-int ce_sprite_player_update(ce_sprite_player *player, float dt, ce_sprite_event_fn callback,
-                            void *user);
-int ce_sprite_player_frame(const ce_sprite_player *player);      /* sheet frame index */
-int ce_sprite_player_clip_frame(const ce_sprite_player *player); /* clip frame index */
-float ce_sprite_player_time(const ce_sprite_player *player);
-float ce_sprite_player_duration(const ce_sprite_player *player);
-bool ce_sprite_player_playing(const ce_sprite_player *player);
-bool ce_sprite_player_finished(const ce_sprite_player *player);
-/* Current frame's UV rectangle; false when player/sheet is invalid. */
-bool ce_sprite_player_uv(const ce_sprite_player *player, float *u0, float *v0,
-                         float *u1, float *v1);
-
-/* ------------------------------------------------------------------------- */
-/* 2D spatial hash (RC5)                                                     */
-/* ------------------------------------------------------------------------- */
-
-/* A bounded uniform grid over an AABB in the XY plane for broad-phase box,
- * circle and point queries. Cell size and dimensions are chosen at creation
- * (cells per axis 1..128, total cells <= CE_SPATIAL2D_MAX_CELLS). Items have
- * unique integer ids and an AABB; up to CE_SPATIAL2D_MAX_ITEMS may be stored.
- * AABBs are not clipped when stored, but cells outside the grid are folded
- * onto the boundary, and queries test the exact AABB or circle, so objects
- * straddling the boundary are still found. Query results are deduplicated and
- * written in ascending id order; the return value is the number written (at
- * most capacity) or -1 for invalid arguments (NULL grid, non-finite/inverted
- * range, negative radius, NULL out_ids with positive capacity). */
-#define CE_SPATIAL2D_MAX_ITEMS 4096
-#define CE_SPATIAL2D_MAX_CELLS 16384
-
-typedef struct ce_spatial2d ce_spatial2d;
-
-ce_spatial2d *ce_spatial2d_create(float min_x, float min_y, float width, float height,
-                                  float cell_size);
-void ce_spatial2d_destroy(ce_spatial2d *grid);
-void ce_spatial2d_clear(ce_spatial2d *grid);
-/* Inserts or updates an item's AABB. Returns false for invalid arguments, a
- * full item table or non-finite/inverted bounds. */
-bool ce_spatial2d_upsert(ce_spatial2d *grid, int id, ce_v2 min, ce_v2 max);
-bool ce_spatial2d_remove(ce_spatial2d *grid, int id);
-bool ce_spatial2d_has(const ce_spatial2d *grid, int id);
-int ce_spatial2d_count(const ce_spatial2d *grid);
-int ce_spatial2d_query_point(const ce_spatial2d *grid, ce_v2 point, int *out_ids,
-                             int capacity);
-/* Queries items whose AABB overlaps the query box (inclusive edges). */
-int ce_spatial2d_query_box(const ce_spatial2d *grid, ce_v2 min, ce_v2 max, int *out_ids,
-                           int capacity);
-/* Queries items whose AABB overlaps the circle. */
-int ce_spatial2d_query_circle(const ce_spatial2d *grid, ce_v2 center, float radius,
-                              int *out_ids, int capacity);
 
 #ifdef __cplusplus
 }

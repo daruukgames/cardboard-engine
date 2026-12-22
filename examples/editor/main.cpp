@@ -35,18 +35,18 @@
 #include <vector>
 
 namespace pal {
-static const ImVec4 bg(0.068f, 0.073f, 0.084f, 1.0f);
-static const ImVec4 panel(0.098f, 0.105f, 0.119f, 1.0f);
-static const ImVec4 panel_hi(0.130f, 0.139f, 0.157f, 1.0f);
-static const ImVec4 raised(0.158f, 0.168f, 0.190f, 1.0f);
-static const ImVec4 line(0.200f, 0.212f, 0.238f, 1.0f);
-static const ImVec4 accent(0.945f, 0.640f, 0.240f, 1.0f);
-static const ImVec4 accent_soft(0.945f, 0.640f, 0.240f, 0.16f);
-static const ImVec4 text(0.900f, 0.902f, 0.890f, 1.0f);
-static const ImVec4 muted(0.560f, 0.575f, 0.605f, 1.0f);
-static const ImVec4 faint(0.380f, 0.395f, 0.425f, 1.0f);
-static const ImVec4 good(0.420f, 0.760f, 0.520f, 1.0f);
-static const ImVec4 danger(0.900f, 0.380f, 0.340f, 1.0f);
+static const ImVec4 bg(0.055f, 0.060f, 0.070f, 1.0f);
+static const ImVec4 panel(0.090f, 0.098f, 0.112f, 1.0f);
+static const ImVec4 panel_hi(0.122f, 0.132f, 0.150f, 1.0f);
+static const ImVec4 raised(0.152f, 0.163f, 0.184f, 1.0f);
+static const ImVec4 line(0.180f, 0.192f, 0.216f, 1.0f);
+static const ImVec4 accent(0.953f, 0.663f, 0.286f, 1.0f);
+static const ImVec4 accent_soft(0.953f, 0.663f, 0.286f, 0.15f);
+static const ImVec4 text(0.912f, 0.916f, 0.906f, 1.0f);
+static const ImVec4 muted(0.575f, 0.592f, 0.624f, 1.0f);
+static const ImVec4 faint(0.375f, 0.390f, 0.420f, 1.0f);
+static const ImVec4 good(0.420f, 0.780f, 0.543f, 1.0f);
+static const ImVec4 danger(0.918f, 0.396f, 0.357f, 1.0f);
 static const ImVec4 axis_x(0.930f, 0.360f, 0.330f, 1.0f);
 static const ImVec4 axis_y(0.480f, 0.820f, 0.400f, 1.0f);
 static const ImVec4 axis_z(0.360f, 0.610f, 0.950f, 1.0f);
@@ -224,18 +224,6 @@ for i in range(3):
 print("Selected entity:", selected())
 )PY";
 
-struct Physics2DBodyEntry {
-    int handle = -1;
-    bool box = false;
-    float hx = 0.5f;
-    float hy = 0.5f;
-};
-struct SpatialItemEntry {
-    int id = 0;
-    ce_v2 min = ce_v2_make(0, 0);
-    ce_v2 max = ce_v2_make(0, 0);
-};
-
 struct Editor {
     ce_scene *scene = nullptr;
     ce_renderer *renderer = nullptr;
@@ -306,8 +294,13 @@ struct Editor {
 
     /* World / render settings (World tab). */
     EnvState env;
-    int right_tab = 0;        /* 0 inspector, 1 world, 2 assets, 3 animate, 4 python, 5 gameplay, 6 2d, 7 ai, 8 audio, 9 events */
+    int right_tab = 0;        /* 0 inspector, 1 world, 2 assets, 3 animate, 4 python */
     int right_tab_request = -1;
+
+    /* Panel layout (0 = automatic; set by dragging the splitters). */
+    float left_panel_w = 0.0f;
+    float right_panel_w = 0.0f;
+    float console_h = 0.0f;
 
     /* Simulation. */
     int sim_state = SIM_STOPPED;
@@ -363,86 +356,6 @@ struct Editor {
     /* Collapsed hierarchy nodes, keyed by (generation << 32) | id. */
     std::vector<uint64_t> collapsed;
 
-    /* RC5 panels: Gameplay, 2D, AI, Audio and Events tabs. */
-    ce_card_library *card_library = nullptr;
-    ce_deck *deck = nullptr;
-    int deck_draw_pile = -1;
-    int deck_hand_pile = -1;
-    int deck_discard_pile = -1;
-    int card_choice = 0;
-
-    ce_inventory *inventory = nullptr;
-    int inv_choice = 0;
-    int inv_amount = 1;
-
-    char save_slot[CE_SAVEGAME_SLOT_LENGTH] = "slot-1";
-    char save_title[CE_SAVEGAME_TITLE_LENGTH] = "Workshop Save";
-    char save_summary[CE_SAVEGAME_SUMMARY_LENGTH] = "Saved from Cardboard Workshop";
-    ce_savegame_meta save_list[16];
-    int save_list_count = 0;
-
-    ce_physics2d *physics2d = nullptr;
-    std::vector<Physics2DBodyEntry> physics2d_bodies;
-    bool physics2d_running = true;
-    float physics2d_gravity = -9.81f;
-
-    ce_spatial2d *spatial = nullptr;
-    std::vector<SpatialItemEntry> spatial_items;
-    int spatial_mode = 0; /* 0 box, 1 circle, 2 point */
-    ce_v2 spatial_box_min = ce_v2_make(2, 2);
-    ce_v2 spatial_box_max = ce_v2_make(6, 6);
-    ce_v2 spatial_center = ce_v2_make(5, 5);
-    float spatial_radius = 2.0f;
-    ce_v2 spatial_point = ce_v2_make(2, 2);
-    int spatial_edit_id = 6;
-    ce_v2 spatial_edit_min = ce_v2_make(4, 4);
-    ce_v2 spatial_edit_max = ce_v2_make(7, 5);
-    int spatial_result_count = 0;
-    int spatial_result_ids[32] = {};
-
-    ce_sprite_sheet *sprite_sheet = nullptr;
-    ce_sprite_anim *sprite_clip = nullptr;
-    ce_sprite_player *sprite_player = nullptr;
-    std::string sprite_events;
-
-    ce_navgrid *navgrid = nullptr;
-    ce_v2 nav_start = ce_v2_make(0.5f, 0.5f);
-    ce_v2 nav_goal = ce_v2_make(9.5f, 9.5f);
-    ce_v2 nav_path[128];
-    int nav_path_count = 0;
-    bool nav_flow = false;
-    int nav_wall_mode = 0;
-
-    ce_steering *steering = nullptr;
-    std::vector<int> steer_agents;
-    ce_v2 steer_target = ce_v2_make(5, 5);
-
-    ce_blackboard *blackboard = nullptr;
-    ce_bt *bt = nullptr;
-    char bb_new_key[CE_BLACKBOARD_KEY_LENGTH] = "ammo";
-    char bb_new_value[CE_BLACKBOARD_STRING_LENGTH] = "3";
-    int bb_new_type = 1;
-
-    ce_audio_mixer *audio_mixer = nullptr;
-    ce_audio_sound *audio_tone = nullptr;
-    int audio_test_bus = CE_AUDIO_BUS_SFX;
-    int audio_fx_choice = 0;
-    ce_audio_voice audio_voice = CE_AUDIO_VOICE_INVALID;
-    char audio_bus_name[32] = "UI";
-
-    ce_eventbus *eventbus = nullptr;
-    uint32_t event_sub_id = 0;
-    char event_name[48] = "player_hit";
-    double event_number = 1.0;
-    float event_delay = 0.5f;
-    bool event_sticky = false;
-    std::deque<std::string> event_log;
-
-    ce_localization *localization = nullptr;
-    char loc_language[16] = "en";
-    char loc_key[48] = "menu.play";
-    char loc_value[64] = "Play";
-    char loc_name[32] = "Crate";
 };
 
 
@@ -899,12 +812,12 @@ static float dist_point_segment(ImVec2 p, ImVec2 a, ImVec2 b)
 static void apply_theme(ImFont *font_small)
 {
     ImGuiStyle &s = ImGui::GetStyle();
-    s.WindowPadding = ImVec2(12.0f, 10.0f);
-    s.FramePadding = ImVec2(8.0f, 5.0f);
-    s.ItemSpacing = ImVec2(8.0f, 7.0f);
+    s.WindowPadding = ImVec2(12.0f, 11.0f);
+    s.FramePadding = ImVec2(9.0f, 5.0f);
+    s.ItemSpacing = ImVec2(8.0f, 6.0f);
     s.ItemInnerSpacing = ImVec2(6.0f, 5.0f);
     s.CellPadding = ImVec2(6.0f, 4.0f);
-    s.ScrollbarSize = 10.0f;
+    s.ScrollbarSize = 9.0f;
     s.GrabMinSize = 10.0f;
     s.WindowBorderSize = 1.0f;
     s.ChildBorderSize = 1.0f;
@@ -913,11 +826,11 @@ static void apply_theme(ImFont *font_small)
     s.WindowRounding = 0.0f;
     s.ChildRounding = 6.0f;
     s.FrameRounding = 5.0f;
-    s.PopupRounding = 7.0f;
+    s.PopupRounding = 8.0f;
     s.ScrollbarRounding = 6.0f;
     s.GrabRounding = 5.0f;
-    s.TabRounding = 5.0f;
-    s.DisabledAlpha = 0.42f;
+    s.TabRounding = 6.0f;
+    s.DisabledAlpha = 0.40f;
 
     ImVec4 *c = s.Colors;
     c[ImGuiCol_Text] = pal::text;
@@ -927,9 +840,9 @@ static void apply_theme(ImFont *font_small)
     c[ImGuiCol_PopupBg] = ImVec4(0.085f, 0.091f, 0.104f, 0.985f);
     c[ImGuiCol_Border] = pal::line;
     c[ImGuiCol_BorderShadow] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    c[ImGuiCol_FrameBg] = ImVec4(0.145f, 0.155f, 0.175f, 1.0f);
-    c[ImGuiCol_FrameBgHovered] = ImVec4(0.185f, 0.197f, 0.222f, 1.0f);
-    c[ImGuiCol_FrameBgActive] = ImVec4(0.225f, 0.230f, 0.250f, 1.0f);
+    c[ImGuiCol_FrameBg] = ImVec4(0.132f, 0.143f, 0.164f, 1.0f);
+    c[ImGuiCol_FrameBgHovered] = ImVec4(0.172f, 0.184f, 0.208f, 1.0f);
+    c[ImGuiCol_FrameBgActive] = ImVec4(0.212f, 0.220f, 0.242f, 1.0f);
     c[ImGuiCol_TitleBg] = ImVec4(0.08f, 0.086f, 0.098f, 1.0f);
     c[ImGuiCol_TitleBgActive] = ImVec4(0.11f, 0.117f, 0.132f, 1.0f);
     c[ImGuiCol_TitleBgCollapsed] = ImVec4(0.08f, 0.086f, 0.098f, 1.0f);
@@ -941,12 +854,12 @@ static void apply_theme(ImFont *font_small)
     c[ImGuiCol_CheckMark] = pal::accent;
     c[ImGuiCol_SliderGrab] = ImVec4(0.78f, 0.54f, 0.24f, 1.0f);
     c[ImGuiCol_SliderGrabActive] = pal::accent;
-    c[ImGuiCol_Button] = ImVec4(0.155f, 0.165f, 0.187f, 1.0f);
-    c[ImGuiCol_ButtonHovered] = ImVec4(0.215f, 0.226f, 0.252f, 1.0f);
-    c[ImGuiCol_ButtonActive] = ImVec4(0.275f, 0.268f, 0.250f, 1.0f);
-    c[ImGuiCol_Header] = ImVec4(0.945f, 0.640f, 0.240f, 0.20f);
-    c[ImGuiCol_HeaderHovered] = ImVec4(0.945f, 0.640f, 0.240f, 0.14f);
-    c[ImGuiCol_HeaderActive] = ImVec4(0.945f, 0.640f, 0.240f, 0.30f);
+    c[ImGuiCol_Button] = ImVec4(0.145f, 0.156f, 0.178f, 1.0f);
+    c[ImGuiCol_ButtonHovered] = ImVec4(0.202f, 0.214f, 0.240f, 1.0f);
+    c[ImGuiCol_ButtonActive] = ImVec4(0.255f, 0.258f, 0.256f, 1.0f);
+    c[ImGuiCol_Header] = ImVec4(0.953f, 0.663f, 0.286f, 0.17f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(1.0f, 1.0f, 1.0f, 0.045f);
+    c[ImGuiCol_HeaderActive] = ImVec4(0.953f, 0.663f, 0.286f, 0.26f);
     c[ImGuiCol_Separator] = pal::line;
     c[ImGuiCol_SeparatorHovered] = pal::accent;
     c[ImGuiCol_SeparatorActive] = pal::accent;
@@ -955,6 +868,12 @@ static void apply_theme(ImFont *font_small)
     c[ImGuiCol_ResizeGripActive] = pal::accent;
     c[ImGuiCol_Tab] = ImVec4(0.13f, 0.14f, 0.158f, 1.0f);
     c[ImGuiCol_TabHovered] = ImVec4(0.20f, 0.21f, 0.235f, 1.0f);
+    c[ImGuiCol_TabSelected] = ImVec4(0.16f, 0.17f, 0.192f, 1.0f);
+    c[ImGuiCol_TabSelectedOverline] = pal::accent;
+    c[ImGuiCol_TabDimmed] = ImVec4(0.11f, 0.12f, 0.136f, 1.0f);
+    c[ImGuiCol_TabDimmedSelected] = ImVec4(0.145f, 0.156f, 0.178f, 1.0f);
+    c[ImGuiCol_TabUnfocused] = ImVec4(0.11f, 0.12f, 0.136f, 1.0f);
+    c[ImGuiCol_TabUnfocusedActive] = ImVec4(0.145f, 0.156f, 0.178f, 1.0f);
     c[ImGuiCol_TableHeaderBg] = ImVec4(0.12f, 0.128f, 0.145f, 1.0f);
     c[ImGuiCol_TableBorderStrong] = pal::line;
     c[ImGuiCol_TableBorderLight] = ImVec4(0.16f, 0.17f, 0.19f, 1.0f);
@@ -2066,6 +1985,9 @@ static bool build_assets(Editor *ed)
     teal.metallic = 0.25f;
     register_material(ed, "Teal", teal);
 
+    ce_material hair_mat = ce_material_hair(ce_color_make(0.42f, 0.26f, 0.14f, 1.0f));
+    register_material(ed, "Hair", hair_mat);
+
     return true;
 }
 
@@ -2671,16 +2593,6 @@ static void draw_menu_bar(Editor *ed, float *height_out)
                 request_right_tab(ed, 3);
             if (ImGui::MenuItem("Show Python Scratchpad"))
                 request_right_tab(ed, 4);
-            if (ImGui::MenuItem("Show Gameplay"))
-                request_right_tab(ed, 5);
-            if (ImGui::MenuItem("Show 2D Systems"))
-                request_right_tab(ed, 6);
-            if (ImGui::MenuItem("Show AI & Navigation"))
-                request_right_tab(ed, 7);
-            if (ImGui::MenuItem("Show Audio"))
-                request_right_tab(ed, 8);
-            if (ImGui::MenuItem("Show Events"))
-                request_right_tab(ed, 9);
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Help")) {
@@ -2706,13 +2618,12 @@ static void draw_menu_bar(Editor *ed, float *height_out)
 
 static void toolbar_separator()
 {
-    ImGui::SameLine(0.0f, 10.0f);
+    ImGui::SameLine(0.0f, 9.0f);
     ImVec2 p = ImGui::GetCursorScreenPos();
-    float h = 30.0f;
-    ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x, p.y + 4.0f), ImVec2(p.x, p.y + h - 4.0f),
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x, p.y + 7.0f), ImVec2(p.x, p.y + 25.0f),
                                         pal::u(pal::line), 1.0f);
-    ImGui::Dummy(ImVec2(1.0f, h));
-    ImGui::SameLine(0.0f, 10.0f);
+    ImGui::Dummy(ImVec2(1.0f, 32.0f));
+    ImGui::SameLine(0.0f, 9.0f);
 }
 
 static bool toolbar_button(const char *label, const char *tooltip, bool enabled = true,
@@ -2720,7 +2631,12 @@ static bool toolbar_button(const char *label, const char *tooltip, bool enabled 
 {
     if (!enabled)
         ImGui::BeginDisabled();
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal::raised);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal::panel_hi);
+    ImGui::PushStyleColor(ImGuiCol_Text, enabled ? pal::text : pal::faint);
     bool clicked = ImGui::Button(label, ImVec2(width, 30.0f));
+    ImGui::PopStyleColor(4);
     if (!enabled)
         ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && tooltip != NULL)
@@ -2729,38 +2645,35 @@ static bool toolbar_button(const char *label, const char *tooltip, bool enabled 
 }
 
 static bool toolbar_toggle_button(const char *label, const char *tooltip, bool active,
-                                  float width = 0.0f)
+                                  float width = 0.0f,
+                                  const ImVec4 *active_color = NULL)
 {
+    const ImVec4 col = active_color != NULL ? *active_color : pal::accent;
     if (active) {
-        ImGui::PushStyleColor(ImGuiCol_Button, pal::accent);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal::mix(pal::accent, pal::text, 0.18f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal::accent);
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.09f, 0.075f, 0.05f, 1.0f));
+        ImVec4 soft(col.x, col.y, col.z, 0.18f);
+        ImVec4 hover(col.x, col.y, col.z, 0.28f);
+        ImGui::PushStyleColor(ImGuiCol_Button, soft);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, hover);
+        ImGui::PushStyleColor(ImGuiCol_Text, col);
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal::raised);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal::panel_hi);
+        ImGui::PushStyleColor(ImGuiCol_Text, pal::text);
     }
     bool clicked = ImGui::Button(label, ImVec2(width, 30.0f));
-    if (active)
-        ImGui::PopStyleColor(4);
+    ImGui::PopStyleColor(4);
     if (ImGui::IsItemHovered() && tooltip != NULL)
         ImGui::SetTooltip("%s", tooltip);
     return clicked;
 }
 
 static bool toolbar_mode_button(Editor *ed, const char *label, ce_workshop_gizmo_mode mode,
-                                const char *tooltip)
+                                const char *tooltip, float width = 58.0f)
 {
     bool active = ed->gizmo_mode == mode;
-    if (active) {
-        ImGui::PushStyleColor(ImGuiCol_Button, pal::accent);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal::mix(pal::accent, pal::text, 0.18f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal::accent);
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.09f, 0.075f, 0.05f, 1.0f));
-    }
-    bool clicked = ImGui::Button(label, ImVec2(68.0f, 30.0f));
-    if (active) {
-        ImGui::PopStyleColor(4);
-    }
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", tooltip);
+    bool clicked = toolbar_toggle_button(label, tooltip, active, width);
     return clicked;
 }
 
@@ -2768,9 +2681,9 @@ static void draw_toolbar(Editor *ed, float y, float width, float height)
 {
     ImGui::SetNextWindowPos(ImVec2(0.0f, y));
     ImGui::SetNextWindowSize(ImVec2(width, height));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 9.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 6.0f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.086f, 0.092f, 0.106f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 7.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(3.0f, 6.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.076f, 0.083f, 0.096f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_Border, pal::line);
     ImGui::Begin("##toolbar", NULL,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
@@ -2778,13 +2691,22 @@ static void draw_toolbar(Editor *ed, float y, float width, float height)
                      ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar |
                      ImGuiWindowFlags_NoScrollWithMouse);
 
+    /* Brand mark. */
+    {
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        float line_h = ImGui::GetFrameHeight();
+        dl->AddRectFilled(ImVec2(p.x, p.y + line_h * 0.5f - 4.0f),
+                          ImVec2(p.x + 8.0f, p.y + line_h * 0.5f + 4.0f), pal::u(pal::accent), 2.0f);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 13.0f);
+    }
     ImGui::AlignTextToFramePadding();
     ImGui::PushFont(ed->font_bold);
-    ImGui::PushStyleColor(ImGuiCol_Text, pal::accent);
+    ImGui::PushStyleColor(ImGuiCol_Text, pal::text);
     ImGui::TextUnformatted("CARDBOARD");
     ImGui::PopStyleColor();
     ImGui::PopFont();
-    ImGui::SameLine(0.0f, 6.0f);
+    ImGui::SameLine(0.0f, 5.0f);
     ImGui::PushFont(ed->font_small);
     ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
     ImGui::AlignTextToFramePadding();
@@ -2794,18 +2716,27 @@ static void draw_toolbar(Editor *ed, float y, float width, float height)
 
     toolbar_separator();
 
-    if (toolbar_mode_button(ed, "Move", CE_WORKSHOP_GIZMO_TRANSLATE, "Move tool  -  drag the X/Y/Z arrows  (W)"))
+    /* Compact toolbar labels and controls on narrow windows. */
+    const bool compact = width < 1180.0f;
+    const float k = compact ? 0.82f : 1.0f;
+    if (compact)
+        ImGui::PushFont(ed->font_small);
+
+    if (toolbar_mode_button(ed, "Move", CE_WORKSHOP_GIZMO_TRANSLATE,
+                            "Move tool  -  drag the X/Y/Z arrows  (W)", 58.0f * k))
         ed->gizmo_mode = CE_WORKSHOP_GIZMO_TRANSLATE;
-    ImGui::SameLine();
-    if (toolbar_mode_button(ed, "Rotate", CE_WORKSHOP_GIZMO_ROTATE, "Rotate tool  -  drag the axis rings  (E)"))
+    ImGui::SameLine(0.0f, 2.0f);
+    if (toolbar_mode_button(ed, "Rotate", CE_WORKSHOP_GIZMO_ROTATE,
+                            "Rotate tool  -  drag the axis rings  (E)", 58.0f * k))
         ed->gizmo_mode = CE_WORKSHOP_GIZMO_ROTATE;
-    ImGui::SameLine();
-    if (toolbar_mode_button(ed, "Scale", CE_WORKSHOP_GIZMO_SCALE, "Scale tool  -  drag the axis handles  (R)"))
+    ImGui::SameLine(0.0f, 2.0f);
+    if (toolbar_mode_button(ed, "Scale", CE_WORKSHOP_GIZMO_SCALE,
+                            "Scale tool  -  drag the axis handles  (R)", 58.0f * k))
         ed->gizmo_mode = CE_WORKSHOP_GIZMO_SCALE;
 
     toolbar_separator();
 
-    if (toolbar_button("Add", "Create a primitive, point light or empty", true, 62.0f))
+    if (toolbar_button("Add", "Create a primitive, point light or empty", true, 48.0f * k))
         ImGui::OpenPopup("##add_popup");
     if (ImGui::BeginPopup("##add_popup")) {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 8.0f));
@@ -2821,17 +2752,17 @@ static void draw_toolbar(Editor *ed, float y, float width, float height)
         bool active_sim = ed->sim_state != SIM_STOPPED;
         if (toolbar_toggle_button(playing ? "Pause" : "Play",
                                   playing ? "Pause the simulation  (F6)" : "Play the scene  (F5)",
-                                  playing, 58.0f)) {
+                                  playing, 52.0f * k, &pal::good)) {
             if (playing)
                 sim_pause(ed);
             else
                 sim_play(ed);
         }
         ImGui::SameLine();
-        if (toolbar_button("Stop", "Stop and restore the scene  (Shift+F5)", active_sim, 52.0f))
+        if (toolbar_button("Stop", "Stop and restore the scene  (Shift+F5)", active_sim, 46.0f * k))
             sim_stop(ed);
         ImGui::SameLine();
-        if (toolbar_button("Step", "Advance one 60 Hz frame  (F7)", !playing, 50.0f))
+        if (toolbar_button("Step", "Advance one 60 Hz frame  (F7)", !playing, 42.0f * k))
             sim_step(ed, 1.0f / 60.0f);
     }
 
@@ -2846,36 +2777,36 @@ static void draw_toolbar(Editor *ed, float y, float width, float height)
              ce_workshop_can_undo(ed->workshop) && ul != NULL && ul[0] != '\0' ? ul : "Undo the last edit");
     snprintf(redo_tip, sizeof(redo_tip), "%s  (Ctrl+Shift+Z)",
              ce_workshop_can_redo(ed->workshop) && rl != NULL && rl[0] != '\0' ? rl : "Redo the last undone edit");
-    if (toolbar_button("Undo", undo_tip, ce_workshop_can_undo(ed->workshop), 62.0f))
+    if (toolbar_button("Undo", undo_tip, ce_workshop_can_undo(ed->workshop), 50.0f * k))
         editor_undo(ed);
     ImGui::SameLine();
-    if (toolbar_button("Redo", redo_tip, ce_workshop_can_redo(ed->workshop), 62.0f))
+    if (toolbar_button("Redo", redo_tip, ce_workshop_can_redo(ed->workshop), 50.0f * k))
         editor_redo(ed);
     ImGui::SameLine();
     if (toolbar_button("Duplicate", sel_count > 1 ? "Clone the selected entities  (Ctrl+D)" : "Clone the selected entity  (Ctrl+D)",
-                       has_sel, 84.0f))
+                       has_sel, 74.0f * k))
         editor_duplicate(ed);
     ImGui::SameLine();
     if (toolbar_button("Delete", sel_count > 1 ? "Delete the selected entities  (Del)" : "Delete the selected entity  (Del)",
-                       has_sel, 64.0f))
+                       has_sel, 52.0f * k))
         editor_delete(ed);
 
     toolbar_separator();
 
-    if (toolbar_button("Save", "Save the scene as JSON  (Ctrl+S)", true, 58.0f))
+    if (toolbar_button("Save", "Save the scene as JSON  (Ctrl+S)", true, 48.0f * k))
         request_save(ed, false);
     ImGui::SameLine();
-    if (toolbar_button("Open", "Open a saved scene  (Ctrl+O)", true, 58.0f))
+    if (toolbar_button("Open", "Open a saved scene  (Ctrl+O)", true, 48.0f * k))
         request_open_modal(ed);
 
     toolbar_separator();
 
-    if (toolbar_toggle_button("Snap", "Snap transforms to the grid  (G)", ed->snap_enabled, 58.0f)) {
+    if (toolbar_toggle_button("Snap", "Snap transforms to the grid  (G)", ed->snap_enabled, 48.0f * k)) {
         ed->snap_enabled = !ed->snap_enabled;
         apply_snap(ed);
     }
     ImGui::SameLine();
-    if (toolbar_button("Views", "Camera presets and panel toggles", true, 58.0f))
+    if (toolbar_button("Views", "Camera presets and panel toggles", true, 52.0f * k))
         ImGui::OpenPopup("##views_popup");
     if (ImGui::BeginPopup("##views_popup")) {
         static const char *views[] = {"Front", "Back", "Left", "Right", "Top", "Reset Camera"};
@@ -2892,33 +2823,24 @@ static void draw_toolbar(Editor *ed, float y, float width, float height)
             request_right_tab(ed, 3);
         if (ImGui::MenuItem("Python Scratchpad"))
             request_right_tab(ed, 4);
-        ImGui::Separator();
-        if (ImGui::MenuItem("Gameplay"))
-            request_right_tab(ed, 5);
-        if (ImGui::MenuItem("2D Systems"))
-            request_right_tab(ed, 6);
-        if (ImGui::MenuItem("AI & Navigation"))
-            request_right_tab(ed, 7);
-        if (ImGui::MenuItem("Audio"))
-            request_right_tab(ed, 8);
-        if (ImGui::MenuItem("Events"))
-            request_right_tab(ed, 9);
         ImGui::EndPopup();
     }
     ImGui::SameLine();
-    if (toolbar_toggle_button("Console", "Toggle the command console  (`)", ed->show_console, 74.0f)) {
+    if (toolbar_toggle_button("Console", "Toggle the command console  (`)", ed->show_console, 64.0f * k)) {
         ed->show_console = !ed->show_console;
         ed->console_focus = ed->show_console;
     }
+    if (compact)
+        ImGui::PopFont();
 
-    if (width >= 1380.0f) {
+    if (width >= 1160.0f) {
         const char *name = ed->file_path[0] != '\0' ? base_name(ed->file_path) : "Untitled scene";
         char label[160];
         snprintf(label, sizeof(label), "%s%.140s", ed->dirty ? "*  " : "", name);
         ImGui::PushFont(ed->font_small);
         float tw = ImGui::CalcTextSize(label).x;
-        float x = width - tw - 20.0f;
-        if (x > ImGui::GetCursorPosX() + 12.0f) {
+        float x = width - tw - 16.0f;
+        if (x > ImGui::GetCursorPosX() + 10.0f) {
             ImGui::SameLine(x);
             ImGui::AlignTextToFramePadding();
             ImGui::PushStyleColor(ImGuiCol_Text, ed->dirty ? pal::accent : pal::muted);
@@ -3059,8 +2981,15 @@ static void handle_shortcuts(Editor *ed)
 static void panel_header(Editor *ed, const char *title, const char *right,
                          const ImVec4 &right_color)
 {
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImGui::Dummy(ImVec2(0.0f, 1.0f));
     ImGui::PushFont(ed->font_small);
-    ImGui::PushStyleColor(ImGuiCol_Text, pal::accent);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float line_h = ImGui::GetTextLineHeight();
+    dl->AddRectFilled(ImVec2(p.x, p.y + line_h * 0.5f - 3.0f),
+                      ImVec2(p.x + 5.0f, p.y + line_h * 0.5f + 3.0f), pal::u(pal::accent), 1.5f);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 11.0f);
+    ImGui::PushStyleColor(ImGuiCol_Text, pal::text);
     ImGui::TextUnformatted(title);
     ImGui::PopStyleColor();
     if (right != NULL) {
@@ -3075,12 +3004,11 @@ static void panel_header(Editor *ed, const char *title, const char *right,
         }
     }
     ImGui::PopFont();
-    ImGui::Dummy(ImVec2(0.0f, 1.0f));
-    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImVec2 q = ImGui::GetCursorScreenPos();
     float w = ImGui::GetContentRegionAvail().x;
-    ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x, p.y), ImVec2(p.x + w, p.y),
-                                        pal::u(pal::line), 1.0f);
-    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    dl->AddLine(ImVec2(q.x, q.y + 4.0f), ImVec2(q.x + w, q.y + 4.0f),
+                pal::u(pal::line, 0.85f), 1.0f);
+    ImGui::Dummy(ImVec2(0.0f, 7.0f));
 }
 
 static void section_header(Editor *ed, const char *title)
@@ -3089,16 +3017,18 @@ static void section_header(Editor *ed, const char *title)
     ImGui::PushFont(ed->font_small);
     ImVec2 p = ImGui::GetCursorScreenPos();
     float w = ImGui::GetContentRegionAvail().x;
-    ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x, p.y + 2.0f), ImVec2(p.x + 3.0f, p.y + 15.0f),
+    float line_h = ImGui::GetTextLineHeight();
+    ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x, p.y + line_h * 0.5f - 2.5f),
+                                              ImVec2(p.x + 3.0f, p.y + line_h * 0.5f + 2.5f),
                                               pal::u(pal::accent), 1.5f);
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 10.0f);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 9.0f);
     ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
     ImGui::TextUnformatted(title);
     ImGui::PopStyleColor();
     ImGui::PopFont();
     ImVec2 q = ImGui::GetCursorScreenPos();
-    ImGui::GetWindowDrawList()->AddLine(ImVec2(q.x, q.y + 1.0f), ImVec2(q.x + w, q.y + 1.0f),
-                                        pal::u(pal::line), 1.0f);
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(q.x, q.y + 2.0f), ImVec2(q.x + w, q.y + 2.0f),
+                                        pal::u(pal::line, 0.6f), 1.0f);
     ImGui::Dummy(ImVec2(0.0f, 5.0f));
 }
 
@@ -3233,8 +3163,8 @@ static void hierarchy_row(HierarchyView &view, ce_entity e, int depth, bool has_
 
     ImGui::PushID((int)e.id);
     ImVec2 row_min = ImGui::GetCursorScreenPos();
-    const float row_h = 28.0f;
-    const float eye_w = 28.0f;
+    const float row_h = 26.0f;
+    const float eye_w = 26.0f;
     float full_w = ImGui::GetContentRegionAvail().x;
     float sel_w = fmaxf(full_w - eye_w, 20.0f);
     float indent = 8.0f + (float)depth * 14.0f;
@@ -3400,7 +3330,7 @@ static void draw_hierarchy(Editor *ed, float x, float y, float width, float heig
     ImGui::SetNextWindowPos(ImVec2(x, y));
     ImGui::SetNextWindowSize(ImVec2(width, height));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, pal::panel);
-    ImGui::PushStyleColor(ImGuiCol_Border, pal::line);
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     ImGui::Begin("##hierarchy", NULL,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav |
@@ -3424,13 +3354,14 @@ static void draw_hierarchy(Editor *ed, float x, float y, float width, float heig
 
     /* Search */
     ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.070f, 0.076f, 0.088f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, pal::bg);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.080f, 0.087f, 0.100f, 1.0f));
     ImGui::InputTextWithHint("##hier_search", "Search entities...", ed->filter, sizeof(ed->filter));
-    ImGui::PopStyleColor();
-    ImGui::Dummy(ImVec2(0.0f, 2.0f));
+    ImGui::PopStyleColor(2);
+    ImGui::Dummy(ImVec2(0.0f, 3.0f));
 
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 2.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 5.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 4.0f));
     ImGui::BeginChild("##hier_list", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None,
                       ImGuiWindowFlags_None);
 
@@ -3905,6 +3836,81 @@ static void draw_inspector_tab(Editor *ed)
                     if (inspector_slider(ed, wf[i].id, wf[i].value, wf[i].lo, wf[i].hi, "%.3f",
                                          "Material"))
                         mat_changed = true;
+                }
+            }
+        }
+
+        {
+            bool hair = mat.hair_enabled;
+            if (ImGui::Checkbox("Hair strands", &hair) && hair != mat.hair_enabled) {
+                if (ce_workshop_checkpoint_labeled(ed->workshop, "Material")) {
+                    mat.hair_enabled = hair;
+                    mat_changed = true;
+                }
+            }
+            if (mat.hair_enabled) {
+                float hc[4] = {mat.hair.tint.r, mat.hair.tint.g, mat.hair.tint.b,
+                               mat.hair.tint.a};
+                inspector_label(ed, "Hair Color");
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                bool hc_changed = ImGui::ColorEdit4(
+                    "##hair_tint", hc,
+                    ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreviewHalf);
+                if (ImGui::IsItemActivated())
+                    ce_workshop_checkpoint_labeled(ed->workshop, "Hair Color");
+                ImGui::SetItemTooltip("Strand colour, multiplied by the material Tint");
+                if (hc_changed) {
+                    mat.hair.tint = ce_color_make(hc[0], hc[1], hc[2], hc[3]);
+                    mat_changed = true;
+                }
+                struct HairField { const char *label; const char *id; float *value; float lo; float hi; const char *fmt; };
+                HairField hf[] = {
+                    {"Density", "##h_density", &mat.hair.density, 1.0f, 2000.0f, "%.0f"},
+                    {"Length", "##h_length", &mat.hair.length, 0.01f, 2.0f, "%.2f"},
+                    {"Thickness", "##h_thick", &mat.hair.thickness, 0.001f, 0.1f, "%.4f"},
+                    {"Taper", "##h_taper", &mat.hair.taper, 0.0f, 1.0f, "%.2f"},
+                    {"Clump", "##h_clump", &mat.hair.clump, 0.0f, 1.0f, "%.2f"},
+                    {"Clump Scale", "##h_cscale", &mat.hair.clump_scale, 0.5f, 40.0f, "%.2f"},
+                    {"Frizz", "##h_frizz", &mat.hair.frizz, 0.0f, 1.0f, "%.2f"},
+                    {"Flow", "##h_flow", &mat.hair.flow, 0.0f, 1.0f, "%.2f"},
+                    {"Gravity", "##h_gravity", &mat.hair.gravity, 0.0f, 2.0f, "%.2f"},
+                    {"Wind Str", "##h_wstr", &mat.hair.wind_strength, 0.0f, 2.0f, "%.2f"},
+                    {"Roughness", "##h_rough", &mat.hair.roughness, 0.05f, 1.0f, "%.2f"},
+                };
+                for (int i = 0; i < CE_ARRAY_COUNT(hf); ++i) {
+                    inspector_label(ed, hf[i].label);
+                    if (inspector_slider(ed, hf[i].id, hf[i].value, hf[i].lo, hf[i].hi,
+                                         hf[i].fmt, "Material"))
+                        mat_changed = true;
+                }
+                float segs = (float)mat.hair.segments;
+                inspector_label(ed, "Segments");
+                if (inspector_slider(ed, "##h_segments", &segs, 2.0f, 12.0f, "%.0f",
+                                     "Material")) {
+                    int s = (int)(segs + 0.5f);
+                    if (s < 2)
+                        s = 2;
+                    if (s > 12)
+                        s = 12;
+                    mat.hair.segments = s;
+                    mat_changed = true;
+                }
+                int seed = (int)mat.hair.seed;
+                inspector_label(ed, "Seed");
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                bool seed_changed = ImGui::InputInt("##h_seed", &seed, 1, 16);
+                if (ImGui::IsItemActivated())
+                    ce_workshop_checkpoint_labeled(ed->workshop, "Material");
+                if (seed_changed) {
+                    mat.hair.seed = (uint32_t)seed;
+                    mat_changed = true;
+                }
+                float wind[3] = {mat.hair.wind.x, mat.hair.wind.y, mat.hair.wind.z};
+                inspector_label(ed, "Wind");
+                if (inspector_drag3(ed, "##h_wind", wind, 0.01f, -4.0f, 4.0f, "%.2f",
+                                    "Material")) {
+                    mat.hair.wind = ce_v3_make(wind[0], wind[1], wind[2]);
+                    mat_changed = true;
                 }
             }
         }
@@ -6387,19 +6393,27 @@ static void draw_console_window(Editor *ed, float x, float y, float width, float
 {
     ImGui::SetNextWindowPos(ImVec2(x, y));
     ImGui::SetNextWindowSize(ImVec2(width, height));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 6.0f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.062f, 0.068f, 0.080f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_Border, pal::line);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 9.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal::panel);
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     ImGui::Begin("##console", NULL,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav |
                      ImGuiWindowFlags_NoBringToFrontOnFocus);
 
     ImGui::PushFont(ed->font_small);
-    ImGui::PushStyleColor(ImGuiCol_Text, pal::accent);
+    {
+        ImDrawList *hdl = ImGui::GetWindowDrawList();
+        ImVec2 hp = ImGui::GetCursorScreenPos();
+        float hl = ImGui::GetTextLineHeight();
+        hdl->AddRectFilled(ImVec2(hp.x, hp.y + hl * 0.5f - 3.0f),
+                           ImVec2(hp.x + 5.0f, hp.y + hl * 0.5f + 3.0f), pal::u(pal::accent), 1.5f);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 11.0f);
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, pal::text);
     ImGui::TextUnformatted("CONSOLE");
     ImGui::PopStyleColor();
-    ImGui::SameLine();
+    ImGui::SameLine(0.0f, 8.0f);
     ImGui::PushStyleColor(ImGuiCol_Text, pal::faint);
     ImGui::TextUnformatted("type help for commands");
     ImGui::PopStyleColor();
@@ -6419,7 +6433,7 @@ static void draw_console_window(Editor *ed, float x, float y, float width, float
     float log_h = ImGui::GetContentRegionAvail().y - input_h;
     if (log_h < 20.0f)
         log_h = 20.0f;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.045f, 0.050f, 0.060f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, pal::bg);
     ImGui::BeginChild("##console_log", ImVec2(0.0f, log_h), ImGuiChildFlags_None,
                       ImGuiWindowFlags_HorizontalScrollbar);
     {
@@ -6476,2061 +6490,80 @@ static void draw_console_window(Editor *ed, float x, float y, float width, float
     ImGui::PopStyleVar();
 }
 
-/* ------------------------------------------------------------------------- */
-/* RC5 panels: shared state, callbacks and lifecycle                         */
-/* ------------------------------------------------------------------------- */
-
-static const char *const kRc5SaveDir = "/tmp/opencode/cardboard_editor_saves";
-
-static void rc5_save_dir_ensure(void)
+static void draw_panel_tabs(Editor *ed)
 {
-    mkdir(kRc5SaveDir, 0755);
-}
+    static const char *const kTabNames[5] = {"Inspector", "World", "Assets", "Animate", "Python"};
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImGui::PushFont(ed->font_small);
+    const int count = 5;
+    float gap = 4.0f;
+    const float h = 30.0f;
 
-static void rc5_format_timestamp(uint64_t timestamp, char *out, size_t cap)
-{
-    if (out == NULL || cap == 0)
-        return;
-    if (timestamp == 0) {
-        copy_text(out, cap, "unset");
-        return;
+    float text_w[5];
+    float text_total = 0.0f;
+    for (int i = 0; i < count; ++i) {
+        text_w[i] = ImGui::CalcTextSize(kTabNames[i]).x;
+        text_total += text_w[i];
     }
-    time_t t = (time_t)timestamp;
-    struct tm tmv;
-    if (localtime_r(&t, &tmv) == NULL || strftime(out, cap, "%Y-%m-%d %H:%M", &tmv) == 0)
-        snprintf(out, cap, "%llu", (unsigned long long)timestamp);
-}
-
-static void rc5_event_callback(const ce_event *event, void *user)
-{
-    Editor *ed = (Editor *)user;
-    if (ed == NULL || event == NULL)
-        return;
-    char line[160];
-    snprintf(line, sizeof(line), "[wildcard] %s   x %.3g", event->name != NULL ? event->name : "?",
-             event->number);
-    ed->event_log.push_back(std::string(line));
-    while (ed->event_log.size() > 64)
-        ed->event_log.pop_front();
-}
-
-static void rc5_sprite_event_cb(ce_sprite_player *player, const char *event, int clip_frame,
-                                void *user)
-{
-    (void)player;
-    Editor *ed = (Editor *)user;
-    if (ed == NULL)
-        return;
-    char line[96];
-    snprintf(line, sizeof(line), "%s @ frame %d\n", event != NULL ? event : "?", clip_frame);
-    ed->sprite_events += line;
-    int lines = 0;
-    for (size_t i = 0; i < ed->sprite_events.size(); ++i)
-        if (ed->sprite_events[i] == '\n')
-            ++lines;
-    while (lines > 6) {
-        size_t cut = ed->sprite_events.find('\n');
-        if (cut == std::string::npos)
-            break;
-        ed->sprite_events.erase(0, cut + 1);
-        --lines;
+    ImVec2 start = ImGui::GetCursorScreenPos();
+    float avail = ImGui::GetContentRegionAvail().x;
+    float pad = (avail - text_total - gap * (float)(count - 1)) / (float)(count * 2);
+    pad = ce_clampf(pad, 2.0f, 10.0f);
+    float widths[5];
+    float used = 0.0f;
+    for (int i = 0; i < count; ++i) {
+        widths[i] = text_w[i] + pad * 2.0f;
+        used += widths[i];
     }
-}
+    used += gap * (float)(count - 1);
+    if (used < avail) {
+        float extra = (avail - used) / (float)count;
+        for (int i = 0; i < count; ++i)
+            widths[i] += extra;
+    } else if (used > avail) {
+        gap = 2.0f;
+        float budget = fmaxf(avail - gap * (float)(count - 1), 40.0f);
+        float wsum = 0.0f;
+        for (int i = 0; i < count; ++i)
+            wsum += widths[i];
+        float k = wsum > 0.0f ? budget / wsum : 1.0f;
+        for (int i = 0; i < count; ++i)
+            widths[i] *= k;
+    }
 
-static bool rc5_bt_condition(ce_bt *tree, int node, void *user)
-{
-    (void)node;
-    (void)user;
-    ce_blackboard *board = ce_bt_blackboard(tree);
-    int ammo = 0;
-    if (board != NULL && ce_blackboard_get_int(board, "ammo", &ammo))
-        return ammo > 0;
-    return false;
-}
-
-static ce_bt_status rc5_bt_action(ce_bt *tree, int node, void *user)
-{
-    (void)user;
-    ce_blackboard *board = ce_bt_blackboard(tree);
-    const char *name = ce_bt_node_name(tree, node);
-    if (name != NULL && strcmp(name, "shoot") == 0) {
-        int ammo = 0;
-        if (board != NULL && ce_blackboard_get_int(board, "ammo", &ammo) && ammo > 0) {
-            int shots = 0;
-            ce_blackboard_set_int(board, "ammo", ammo - 1);
-            if (ce_blackboard_get_int(board, "shots", &shots))
-                ce_blackboard_set_int(board, "shots", shots + 1);
-            else
-                ce_blackboard_set_int(board, "shots", 1);
-            ce_blackboard_set_string(board, "last_action", "shoot");
+    float x = start.x;
+    for (int tab = 0; tab < count; ++tab) {
+        bool active = ed->right_tab == tab;
+        ImGui::PushID(tab);
+        ImGui::SetCursorScreenPos(ImVec2(x, start.y));
+        ImGui::InvisibleButton("##tab", ImVec2(widths[tab], h));
+        bool hovered = ImGui::IsItemHovered();
+        if (ImGui::IsItemClicked())
+            ed->right_tab = tab;
+        ImVec2 tab_min(x, start.y + 2.0f);
+        ImVec2 tab_max(x + widths[tab], start.y + h - 2.0f);
+        if (active) {
+            dl->AddRectFilled(tab_min, tab_max, pal::u(pal::mix(pal::panel_hi, pal::panel, 0.25f)),
+                              5.0f);
+            dl->AddRectFilled(ImVec2(tab_min.x + 5.0f, tab_max.y - 2.0f),
+                              ImVec2(tab_max.x - 5.0f, tab_max.y), pal::u(pal::accent), 1.0f);
+        } else if (hovered) {
+            dl->AddRectFilled(tab_min, tab_max, pal::u(pal::panel_hi, 0.65f), 5.0f);
         }
-        return CE_BT_SUCCESS;
-    }
-    if (board != NULL)
-        ce_blackboard_set_string(board, "last_action", "idle");
-    return CE_BT_SUCCESS;
-}
-
-static bool rc5_drag2(const char *id, ce_v2 *value, float speed = 0.05f)
-{
-    float parts[2] = {value->x, value->y};
-    if (ImGui::DragFloat2(id, parts, speed, 0.0f, 0.0f, "%.2f")) {
-        value->x = parts[0];
-        value->y = parts[1];
-        return true;
-    }
-    return false;
-}
-
-static void rc5_refresh_saves(Editor *ed)
-{
-    rc5_save_dir_ensure();
-    ed->save_list_count = ce_savegame_list(kRc5SaveDir, ed->save_list, 16);
-    if (ed->save_list_count < 0)
-        ed->save_list_count = 0;
-}
-
-static void rc5_reset_deck(Editor *ed)
-{
-    if (ed->deck != NULL)
-        ce_deck_destroy(ed->deck);
-    ed->deck = NULL;
-    if (ed->card_library != NULL)
-        ce_card_library_destroy(ed->card_library);
-    ed->card_library = ce_card_library_create();
-    if (ed->card_library == NULL)
-        return;
-    ce_card_def def;
-    memset(&def, 0, sizeof(def));
-    snprintf(def.name, sizeof(def.name), "Strike");
-    snprintf(def.type, sizeof(def.type), "Attack");
-    snprintf(def.text, sizeof(def.text), "Deal 6 damage");
-    def.cost = 1;
-    def.value = 6;
-    ce_card_library_add(ed->card_library, &def);
-    memset(&def, 0, sizeof(def));
-    snprintf(def.name, sizeof(def.name), "Guard");
-    snprintf(def.type, sizeof(def.type), "Skill");
-    snprintf(def.text, sizeof(def.text), "Gain 5 block");
-    def.cost = 1;
-    def.value = 5;
-    ce_card_library_add(ed->card_library, &def);
-    memset(&def, 0, sizeof(def));
-    snprintf(def.name, sizeof(def.name), "Heal");
-    snprintf(def.type, sizeof(def.type), "Spell");
-    snprintf(def.text, sizeof(def.text), "Restore 4 health");
-    def.cost = 2;
-    def.value = 4;
-    ce_card_library_add(ed->card_library, &def);
-
-    ed->deck = ce_deck_create(ed->card_library);
-    if (ed->deck == NULL)
-        return;
-    ed->deck_draw_pile = ce_deck_add_pile(ed->deck, "Draw");
-    ed->deck_hand_pile = ce_deck_add_pile(ed->deck, "Hand");
-    ed->deck_discard_pile = ce_deck_add_pile(ed->deck, "Discard");
-    ce_deck_add_cards(ed->deck, ed->deck_draw_pile, 0, 4, true);
-    ce_deck_add_cards(ed->deck, ed->deck_draw_pile, 1, 3, true);
-    ce_deck_add_cards(ed->deck, ed->deck_draw_pile, 2, 1, true);
-    ce_deck_seed(ed->deck, 1337);
-    ce_deck_shuffle(ed->deck, ed->deck_draw_pile);
-    ed->card_choice = 0;
-}
-
-static void rc5_reset_inventory(Editor *ed)
-{
-    if (ed->inventory != NULL)
-        ce_inventory_destroy(ed->inventory);
-    ed->inventory = ce_inventory_create(8);
-    if (ed->inventory == NULL)
-        return;
-    ce_item_def item;
-    memset(&item, 0, sizeof(item));
-    snprintf(item.id, sizeof(item.id), "potion");
-    snprintf(item.name, sizeof(item.name), "Potion");
-    snprintf(item.category, sizeof(item.category), "consumable");
-    item.weight = 0.5f;
-    item.max_stack = 5;
-    item.value = 12;
-    int potion = ce_inventory_register_item(ed->inventory, &item);
-    memset(&item, 0, sizeof(item));
-    snprintf(item.id, sizeof(item.id), "axe");
-    snprintf(item.name, sizeof(item.name), "Axe");
-    snprintf(item.category, sizeof(item.category), "weapon");
-    item.weight = 3.0f;
-    item.max_stack = 1;
-    item.value = 40;
-    int axe = ce_inventory_register_item(ed->inventory, &item);
-    memset(&item, 0, sizeof(item));
-    snprintf(item.id, sizeof(item.id), "apple");
-    snprintf(item.name, sizeof(item.name), "Apple");
-    snprintf(item.category, sizeof(item.category), "food");
-    item.weight = 0.25f;
-    item.max_stack = 3;
-    item.value = 2;
-    int apple = ce_inventory_register_item(ed->inventory, &item);
-    ce_inventory_add(ed->inventory, potion, 7);
-    ce_inventory_add(ed->inventory, axe, 1);
-    ce_inventory_add(ed->inventory, apple, 4);
-    ed->inv_choice = potion >= 0 ? potion : 0;
-    ed->inv_amount = 1;
-}
-
-static int rc5_add_phys_body(Editor *ed, ce_physics2d_body_type type, bool box, ce_v2 pos,
-                             float hx, float hy)
-{
-    if (ed == NULL || ed->physics2d == NULL)
-        return -1;
-    ce_physics2d_body_desc desc = ce_physics2d_body_desc_default();
-    desc.type = type;
-    desc.shape = box ? CE_PHYSICS2D_BOX : CE_PHYSICS2D_CIRCLE;
-    desc.position = pos;
-    desc.radius = hx;
-    desc.half_extents = ce_v2_make(hx, hy);
-    desc.friction = 0.5f;
-    desc.restitution = 0.25f;
-    int handle = ce_physics2d_add_body(ed->physics2d, &desc);
-    if (handle >= 0) {
-        Physics2DBodyEntry entry;
-        entry.handle = handle;
-        entry.box = box;
-        entry.hx = hx;
-        entry.hy = hy;
-        ed->physics2d_bodies.push_back(entry);
-    }
-    return handle;
-}
-
-static void rc5_reset_physics(Editor *ed)
-{
-    if (ed->physics2d != NULL)
-        ce_physics2d_destroy(ed->physics2d);
-    ed->physics2d = ce_physics2d_create();
-    ed->physics2d_bodies.clear();
-    if (ed->physics2d == NULL)
-        return;
-    ce_physics2d_set_gravity(ed->physics2d, ce_v2_make(0.0f, ed->physics2d_gravity));
-    rc5_add_phys_body(ed, CE_PHYSICS2D_STATIC, true, ce_v2_make(0.0f, -0.5f), 6.0f, 0.5f);
-    rc5_add_phys_body(ed, CE_PHYSICS2D_DYNAMIC, false, ce_v2_make(-1.5f, 4.2f), 0.5f, 0.5f);
-    rc5_add_phys_body(ed, CE_PHYSICS2D_DYNAMIC, true, ce_v2_make(1.2f, 5.6f), 0.6f, 0.4f);
-}
-
-static void rc5_spatial_query(Editor *ed)
-{
-    ed->spatial_result_count = 0;
-    if (ed->spatial == NULL)
-        return;
-    int count = 0;
-    if (ed->spatial_mode == 0) {
-        ce_v2 lo = ce_v2_make(fminf(ed->spatial_box_min.x, ed->spatial_box_max.x),
-                              fminf(ed->spatial_box_min.y, ed->spatial_box_max.y));
-        ce_v2 hi = ce_v2_make(fmaxf(ed->spatial_box_min.x, ed->spatial_box_max.x),
-                              fmaxf(ed->spatial_box_min.y, ed->spatial_box_max.y));
-        count = ce_spatial2d_query_box(ed->spatial, lo, hi, ed->spatial_result_ids, 32);
-    } else if (ed->spatial_mode == 1) {
-        count = ce_spatial2d_query_circle(ed->spatial, ed->spatial_center,
-                                          ed->spatial_radius, ed->spatial_result_ids, 32);
-    } else {
-        count = ce_spatial2d_query_point(ed->spatial, ed->spatial_point,
-                                         ed->spatial_result_ids, 32);
-    }
-    ed->spatial_result_count = count > 0 ? count : 0;
-}
-
-static void rc5_reset_spatial(Editor *ed)
-{
-    if (ed->spatial != NULL)
-        ce_spatial2d_destroy(ed->spatial);
-    ed->spatial = ce_spatial2d_create(-8.0f, -8.0f, 16.0f, 16.0f, 2.0f);
-    ed->spatial_items.clear();
-    if (ed->spatial == NULL)
-        return;
-    struct SpatialSeed {
-        int id;
-        float x0, y0, x1, y1;
-    };
-    static const SpatialSeed seeds[] = {
-        {1, -6.0f, 4.0f, -4.0f, 6.0f},  {2, -1.0f, -3.0f, 1.0f, -1.0f},
-        {3, 3.0f, 2.0f, 6.0f, 4.0f},    {4, 4.0f, -6.0f, 5.0f, -4.0f},
-        {5, -3.0f, -6.0f, 0.0f, -5.0f}, {6, 4.0f, 4.0f, 7.0f, 5.0f},
-        {9, 7.0f, -2.0f, 9.0f, 0.0f},
-    };
-    for (size_t i = 0; i < CE_ARRAY_COUNT(seeds); ++i) {
-        SpatialItemEntry item;
-        item.id = seeds[i].id;
-        item.min = ce_v2_make(seeds[i].x0, seeds[i].y0);
-        item.max = ce_v2_make(seeds[i].x1, seeds[i].y1);
-        if (ce_spatial2d_upsert(ed->spatial, item.id, item.min, item.max))
-            ed->spatial_items.push_back(item);
-    }
-    ed->spatial_mode = 0;
-    rc5_spatial_query(ed);
-}
-
-static void rc5_reset_sprite(Editor *ed)
-{
-    if (ed->sprite_player != NULL)
-        ce_sprite_player_destroy(ed->sprite_player);
-    ed->sprite_player = NULL;
-    if (ed->sprite_clip != NULL)
-        ce_sprite_anim_destroy(ed->sprite_clip);
-    ed->sprite_clip = NULL;
-    if (ed->sprite_sheet != NULL)
-        ce_sprite_sheet_destroy(ed->sprite_sheet);
-    ed->sprite_sheet = ce_sprite_sheet_create(4, 2);
-    if (ed->sprite_sheet == NULL)
-        return;
-    ce_sprite_clip_desc desc = ce_sprite_clip_desc_default();
-    snprintf(desc.name, sizeof(desc.name), "hero_walk");
-    desc.frame_count = 8;
-    desc.loop = true;
-    for (int i = 0; i < desc.frame_count; ++i) {
-        desc.frames[i] = i;
-        desc.durations[i] = 0.12f;
-    }
-    desc.event_count = 2;
-    snprintf(desc.events[0].name, sizeof(desc.events[0].name), "step");
-    desc.events[0].clip_frame = 2;
-    snprintf(desc.events[1].name, sizeof(desc.events[1].name), "swing");
-    desc.events[1].clip_frame = 5;
-    ed->sprite_clip = ce_sprite_anim_create(ed->sprite_sheet, &desc);
-    if (ed->sprite_clip == NULL)
-        return;
-    ed->sprite_player = ce_sprite_player_create(ed->sprite_clip);
-    ed->sprite_events.clear();
-    if (ed->sprite_player != NULL)
-        ce_sprite_player_play(ed->sprite_player);
-}
-
-static void rc5_nav_recompute(Editor *ed)
-{
-    ed->nav_path_count = 0;
-    if (ed->navgrid == NULL)
-        return;
-    int count = ce_navgrid_find_path(ed->navgrid, ed->nav_start, ed->nav_goal,
-                                     ed->nav_path, (int)CE_ARRAY_COUNT(ed->nav_path));
-    if (count > 0)
-        ed->nav_path_count = count < (int)CE_ARRAY_COUNT(ed->nav_path)
-                                 ? count
-                                 : (int)CE_ARRAY_COUNT(ed->nav_path);
-    if (ed->nav_flow)
-        ce_navgrid_build_flow_field(ed->navgrid, ed->nav_goal);
-}
-
-static void rc5_reset_navgrid(Editor *ed)
-{
-    if (ed->navgrid != NULL)
-        ce_navgrid_destroy(ed->navgrid);
-    ed->navgrid = ce_navgrid_create(12, 8, 1.0f);
-    ed->nav_start = ce_v2_make(0.5f, 0.5f);
-    ed->nav_goal = ce_v2_make(9.5f, 6.5f);
-    ed->nav_flow = false;
-    if (ed->navgrid == NULL)
-        return;
-    ce_navgrid_block_rect(ed->navgrid, 5.0f, 2.0f, 6.0f, 6.0f);
-    ce_navgrid_block_rect(ed->navgrid, 2.0f, 6.0f, 4.0f, 7.0f);
-    rc5_nav_recompute(ed);
-}
-
-static void rc5_fill_steering_agents(Editor *ed)
-{
-    if (ed->steering == NULL)
-        return;
-    static const float starts[4][2] = {{1.0f, 1.0f}, {1.5f, 5.5f}, {4.0f, 1.0f}, {4.0f, 7.0f}};
-    for (int i = 0; i < 4; ++i) {
-        ce_steering_agent_desc desc = ce_steering_agent_desc_default();
-        desc.position = ce_v2_make(starts[i][0], starts[i][1]);
-        desc.wander_seed = (uint32_t)(100 + i * 37);
-        int handle = ce_steering_add_agent(ed->steering, &desc);
-        if (handle >= 0)
-            ed->steer_agents.push_back(handle);
-    }
-}
-
-static void rc5_reset_steering(Editor *ed)
-{
-    if (ed->steering != NULL)
-        ce_steering_destroy(ed->steering);
-    ed->steering = ce_steering_create();
-    ed->steer_agents.clear();
-    ed->steer_target = ce_v2_make(8.0f, 4.0f);
-    rc5_fill_steering_agents(ed);
-}
-
-static void rc5_reset_blackboard_bt(Editor *ed)
-{
-    if (ed->bt != NULL)
-        ce_bt_destroy(ed->bt);
-    ed->bt = NULL;
-    if (ed->blackboard != NULL)
-        ce_blackboard_destroy(ed->blackboard);
-    ed->blackboard = ce_blackboard_create();
-    if (ed->blackboard == NULL)
-        return;
-    ce_blackboard_set_int(ed->blackboard, "ammo", 3);
-    ce_blackboard_set_int(ed->blackboard, "shots", 0);
-    ce_blackboard_set_bool(ed->blackboard, "alert", false);
-    ce_blackboard_set_float(ed->blackboard, "morale", 0.75f);
-    ce_blackboard_set_v2(ed->blackboard, "target", ce_v2_make(8.0f, 4.0f));
-    ce_blackboard_set_string(ed->blackboard, "mood", "patrol");
-    ce_blackboard_set_string(ed->blackboard, "last_action", "idle");
-
-    ed->bt = ce_bt_create(ed->blackboard);
-    if (ed->bt == NULL)
-        return;
-    int root = ce_bt_add_node(ed->bt, CE_BT_SELECTOR, "patrol");
-    int attack = ce_bt_add_node(ed->bt, CE_BT_SEQUENCE, "attack");
-    int has_ammo = ce_bt_add_node(ed->bt, CE_BT_CONDITION, "has_ammo");
-    int shoot = ce_bt_add_node(ed->bt, CE_BT_ACTION, "shoot");
-    int idle = ce_bt_add_node(ed->bt, CE_BT_ACTION, "idle");
-    ce_bt_add_child(ed->bt, root, attack);
-    ce_bt_add_child(ed->bt, attack, has_ammo);
-    ce_bt_add_child(ed->bt, attack, shoot);
-    ce_bt_add_child(ed->bt, root, idle);
-    ce_bt_set_root(ed->bt, root);
-    ce_bt_set_condition(ed->bt, has_ammo, rc5_bt_condition, ed);
-    ce_bt_set_action(ed->bt, shoot, rc5_bt_action, ed);
-    ce_bt_set_action(ed->bt, idle, rc5_bt_action, ed);
-}
-
-static void rc5_reset_audio(Editor *ed)
-{
-    if (ed->audio_mixer == NULL) {
-        ed->audio_mixer = ce_audio_mixer_create(48000);
-        if (ed->audio_mixer == NULL)
-            return;
-        ce_audio_mixer_set_master_volume(ed->audio_mixer, 0.8f);
-        ce_audio_reverb_settings reverb = ce_audio_reverb_settings_default();
-        ce_audio_mixer_set_reverb(ed->audio_mixer, &reverb);
-    }
-    ed->audio_test_bus = CE_AUDIO_BUS_SFX;
-    ed->audio_fx_choice = 0;
-    ed->audio_voice = CE_AUDIO_VOICE_INVALID;
-}
-
-static void rc5_reset_eventbus(Editor *ed)
-{
-    if (ed->eventbus != NULL)
-        ce_eventbus_destroy(ed->eventbus);
-    ed->eventbus = ce_eventbus_create();
-    ed->event_log.clear();
-    ed->event_sub_id = 0;
-    if (ed->eventbus != NULL)
-        ed->event_sub_id = ce_eventbus_subscribe(ed->eventbus, "*", rc5_event_callback, ed);
-}
-
-static void rc5_reset_localization(Editor *ed)
-{
-    if (ed->localization != NULL)
-        ce_localization_destroy(ed->localization);
-    ed->localization = ce_localization_create();
-    if (ed->localization == NULL)
-        return;
-    ce_localization_set_language(ed->localization, "en");
-    ce_localization_set_fallback(ed->localization, "en");
-    ce_localization_set_entry(ed->localization, "en", "menu.play", "Play");
-    ce_localization_set_entry(ed->localization, "en", "menu.quit", "Quit");
-    ce_localization_set_entry(ed->localization, "en", "greet",
-                              "Hello {name}! Ready to craft?");
-    ce_localization_set_entry(ed->localization, "es", "menu.play", "Jugar");
-    ce_localization_set_entry(ed->localization, "es", "menu.quit", "Salir");
-    ce_localization_set_entry(ed->localization, "es", "greet",
-                              "Hola {name}! Listo para crear?");
-}
-
-static void init_rc5_panels(Editor *ed)
-{
-    rc5_reset_deck(ed);
-    rc5_reset_inventory(ed);
-    rc5_refresh_saves(ed);
-    rc5_reset_physics(ed);
-    rc5_reset_spatial(ed);
-    rc5_reset_sprite(ed);
-    rc5_reset_navgrid(ed);
-    rc5_reset_steering(ed);
-    rc5_reset_blackboard_bt(ed);
-    rc5_reset_audio(ed);
-    rc5_reset_eventbus(ed);
-    rc5_reset_localization(ed);
-}
-
-static void shutdown_rc5_panels(Editor *ed)
-{
-    if (ed->audio_mixer != NULL) {
-        ce_audio_mixer_stop_all(ed->audio_mixer);
-        ce_audio_device_stop(ed->audio_mixer);
-        if (ed->audio_tone != NULL)
-            ce_audio_sound_destroy(ed->audio_tone);
-        ed->audio_tone = NULL;
-        ce_audio_mixer_destroy(ed->audio_mixer);
-        ed->audio_mixer = NULL;
-    }
-    if (ed->eventbus != NULL)
-        ce_eventbus_destroy(ed->eventbus);
-    ed->eventbus = NULL;
-    if (ed->localization != NULL)
-        ce_localization_destroy(ed->localization);
-    ed->localization = NULL;
-    if (ed->bt != NULL)
-        ce_bt_destroy(ed->bt);
-    ed->bt = NULL;
-    if (ed->blackboard != NULL)
-        ce_blackboard_destroy(ed->blackboard);
-    ed->blackboard = NULL;
-    if (ed->steering != NULL)
-        ce_steering_destroy(ed->steering);
-    ed->steering = NULL;
-    if (ed->navgrid != NULL)
-        ce_navgrid_destroy(ed->navgrid);
-    ed->navgrid = NULL;
-    if (ed->sprite_player != NULL)
-        ce_sprite_player_destroy(ed->sprite_player);
-    ed->sprite_player = NULL;
-    if (ed->sprite_clip != NULL)
-        ce_sprite_anim_destroy(ed->sprite_clip);
-    ed->sprite_clip = NULL;
-    if (ed->sprite_sheet != NULL)
-        ce_sprite_sheet_destroy(ed->sprite_sheet);
-    ed->sprite_sheet = NULL;
-    if (ed->spatial != NULL)
-        ce_spatial2d_destroy(ed->spatial);
-    ed->spatial = NULL;
-    if (ed->physics2d != NULL)
-        ce_physics2d_destroy(ed->physics2d);
-    ed->physics2d = NULL;
-    if (ed->inventory != NULL)
-        ce_inventory_destroy(ed->inventory);
-    ed->inventory = NULL;
-    if (ed->deck != NULL)
-        ce_deck_destroy(ed->deck);
-    ed->deck = NULL;
-    if (ed->card_library != NULL)
-        ce_card_library_destroy(ed->card_library);
-    ed->card_library = NULL;
-}
-
-static bool rc5_load_save_slot(Editor *ed, const char *slot)
-{
-    ce_savegame_meta meta;
-    void *data = NULL;
-    size_t size = 0;
-    if (!ce_savegame_load(kRc5SaveDir, slot, &meta, &data, &size)) {
-        toast(ed, true, "Could not read save '%s'", slot);
-        return false;
-    }
-    if (size == 0 || data == NULL) {
-        ce_savegame_free(data);
-        toast(ed, true, "Save '%s' has no scene payload", slot);
-        return false;
-    }
-    char tmp_path[600];
-    snprintf(tmp_path, sizeof(tmp_path), "%s/.loading-%s.json", kRc5SaveDir, slot);
-    FILE *file = fopen(tmp_path, "wb");
-    if (file == NULL) {
-        ce_savegame_free(data);
-        toast(ed, true, "Could not stage save '%s'", slot);
-        return false;
-    }
-    fwrite(data, 1, size, file);
-    fclose(file);
-    ce_savegame_free(data);
-
-    if (!ce_workshop_load(ed->workshop, tmp_path)) {
-        remove(tmp_path);
-        toast(ed, true, "Save '%s' does not contain a valid scene", slot);
-        return false;
-    }
-    remove(tmp_path);
-    sim_reset_for_new_scene(ed);
-    ed->file_path[0] = '\0';
-    ed->dirty = false;
-    ed->gizmo_hover = -1;
-    reset_selection_sync(ed);
-    if (!ce_workshop_select_by_name(ed->workshop, "Hero Crate")) {
-        ce_entity first[1];
-        if (ce_scene_list_entities(ed->scene, first, 1) == 1)
-            ce_workshop_select(ed->workshop, first[0]);
-    }
-    apply_file_title(ed);
-    toast(ed, false, "Loaded save '%s' - %s", slot, meta.title);
-    return true;
-}
-
-static void draw_gameplay_tab(Editor *ed)
-{
-    panel_header(ed, "GAMEPLAY", "CARDS / ITEMS / SAVES", pal::muted);
-    float half = (ImGui::GetContentRegionAvail().x - 6.0f) * 0.5f;
-
-    /* --- card deck ------------------------------------------------------ */
-    section_header(ed, "CARD DECK");
-    if (ed->deck == NULL || ed->card_library == NULL) {
-        ImGui::TextDisabled("Card deck unavailable.");
-    } else {
-        int def_count = ce_card_library_count(ed->card_library);
-        if (ed->card_choice < 0 || ed->card_choice >= def_count)
-            ed->card_choice = 0;
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::Text("%d cards across %d piles", ce_deck_card_count(ed->deck),
-                    ce_deck_pile_count(ed->deck));
-        ImGui::PopStyleColor();
-        const ce_card_def *chosen = ce_card_library_get(ed->card_library, ed->card_choice);
-        inspector_label(ed, "Card");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (ImGui::BeginCombo("##card_choice", chosen != NULL ? chosen->name : "?")) {
-            for (int i = 0; i < def_count; ++i) {
-                const ce_card_def *def = ce_card_library_get(ed->card_library, i);
-                if (def == NULL)
-                    continue;
-                char label[96];
-                snprintf(label, sizeof(label), "%s  (%s, cost %d)", def->name, def->type,
-                         def->cost);
-                if (ImGui::Selectable(label, i == ed->card_choice))
-                    ed->card_choice = i;
-            }
-            ImGui::EndCombo();
-        }
-        if (ImGui::Button("Add to Draw", ImVec2(half, 0.0f))) {
-            if (ce_deck_add_card(ed->deck, ed->deck_draw_pile, ed->card_choice, true))
-                toast(ed, false, "Added %s to Draw", chosen != NULL ? chosen->name : "card");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Add to Hand", ImVec2(half, 0.0f))) {
-            if (ce_deck_add_card(ed->deck, ed->deck_hand_pile, ed->card_choice, true))
-                toast(ed, false, "Added %s to Hand", chosen != NULL ? chosen->name : "card");
-        }
-        if (ImGui::Button("Draw", ImVec2(half, 0.0f))) {
-            int def = ce_deck_draw(ed->deck, ed->deck_draw_pile, ed->deck_hand_pile);
-            if (def >= 0) {
-                const ce_card_def *d = ce_card_library_get(ed->card_library, def);
-                toast(ed, false, "Drew %s", d != NULL ? d->name : "card");
-            }
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Draw 3", ImVec2(half, 0.0f))) {
-            int moved = ce_deck_draw_n(ed->deck, ed->deck_draw_pile, ed->deck_hand_pile, 3);
-            toast(ed, false, "Drew %d card%s", moved, moved == 1 ? "" : "s");
-        }
-        if (ImGui::Button("Shuffle Draw", ImVec2(half, 0.0f))) {
-            ce_deck_shuffle(ed->deck, ed->deck_draw_pile);
-            toast(ed, false, "Shuffled Draw pile");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Reset Deck", ImVec2(half, 0.0f))) {
-            rc5_reset_deck(ed);
-            toast(ed, false, "Deck reset");
-        }
-        if (ImGui::Button("Play matching card", ImVec2(half, 0.0f))) {
-            int def = ce_deck_draw_matching(ed->deck, ed->deck_hand_pile,
-                                            ed->deck_discard_pile, ed->card_choice);
-            if (def >= 0) {
-                const ce_card_def *d = ce_card_library_get(ed->card_library, def);
-                toast(ed, false, "Played %s", d != NULL ? d->name : "card");
-            } else {
-                toast(ed, true, "No matching card in Hand");
-            }
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Discard top", ImVec2(half, 0.0f))) {
-            if (ce_deck_draw(ed->deck, ed->deck_hand_pile, ed->deck_discard_pile) >= 0)
-                toast(ed, false, "Discarded top card");
-        }
-        int pile_n = ce_deck_pile_count(ed->deck);
-        for (int pile = 0; pile < pile_n; ++pile) {
-            int count = ce_deck_pile_size(ed->deck, pile);
-            const char *pname = ce_deck_pile_name(ed->deck, pile);
-            ImGui::PushStyleColor(ImGuiCol_Text, pal::text);
-            ImGui::Text("%s (%d)", pname != NULL ? pname : "?", count);
-            ImGui::PopStyleColor();
-            if (count > 0) {
-                char list[256];
-                list[0] = '\0';
-                int shown = count < 6 ? count : 6;
-                for (int i = 0; i < shown; ++i) {
-                    int def = ce_deck_peek(ed->deck, pile, i);
-                    const ce_card_def *d = ce_card_library_get(ed->card_library, def);
-                    char piece[48];
-                    snprintf(piece, sizeof(piece), "%s%s", i > 0 ? ", " : "",
-                             d != NULL ? d->name : "?");
-                    if (strlen(list) + strlen(piece) + 4 < sizeof(list))
-                        strcat(list, piece);
-                }
-                if (count > shown)
-                    strcat(list, ", ...");
-                ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-                ImGui::TextWrapped("top: %s", list);
-                ImGui::PopStyleColor();
-            }
-        }
-    }
-
-    /* --- inventory ------------------------------------------------------ */
-    section_header(ed, "INVENTORY");
-    if (ed->inventory == NULL) {
-        ImGui::TextDisabled("Inventory unavailable.");
-    } else {
-        int item_n = ce_inventory_item_count(ed->inventory);
-        if (ed->inv_choice < 0 || ed->inv_choice >= item_n)
-            ed->inv_choice = 0;
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::Text("%d/%d slots used  -  %.2f kg", ce_inventory_used_slots(ed->inventory),
-                    ce_inventory_capacity(ed->inventory),
-                    ce_inventory_total_weight(ed->inventory));
-        ImGui::PopStyleColor();
-        const ce_item_def *chosen = ce_inventory_item_def(ed->inventory, ed->inv_choice);
-        inspector_label(ed, "Item");
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 70.0f);
-        if (ImGui::BeginCombo("##inv_choice", chosen != NULL ? chosen->name : "?")) {
-            for (int i = 0; i < item_n; ++i) {
-                const ce_item_def *def = ce_inventory_item_def(ed->inventory, i);
-                if (def == NULL)
-                    continue;
-                char label[96];
-                snprintf(label, sizeof(label), "%s  (%s, max %d)", def->name, def->category,
-                         def->max_stack);
-                if (ImGui::Selectable(label, i == ed->inv_choice))
-                    ed->inv_choice = i;
-            }
-            ImGui::EndCombo();
-        }
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(60.0f);
-        ImGui::InputInt("##inv_amount", &ed->inv_amount, 1, 5);
-        if (ed->inv_amount < 1)
-            ed->inv_amount = 1;
-        if (ImGui::Button("Add", ImVec2(half, 0.0f))) {
-            int added = ce_inventory_add(ed->inventory, ed->inv_choice, ed->inv_amount);
-            toast(ed, added == 0, "Added %d item%s", added, added == 1 ? "" : "s");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Remove", ImVec2(half, 0.0f))) {
-            int removed = ce_inventory_remove(ed->inventory, ed->inv_choice, ed->inv_amount);
-            toast(ed, removed == 0, "Removed %d item%s", removed, removed == 1 ? "" : "s");
-        }
-        if (ImGui::Button("Sort", ImVec2(half, 0.0f))) {
-            ce_inventory_sort(ed->inventory);
-            toast(ed, false, "Inventory sorted");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Clear", ImVec2(half, 0.0f))) {
-            ce_inventory_clear(ed->inventory);
-            toast(ed, false, "Inventory cleared");
-        }
-        int slots = ce_inventory_capacity(ed->inventory);
-        for (int slot = 0; slot < slots; ++slot) {
-            int def_id = -1, count = 0;
-            ImGui::PushID(slot);
-            if (ce_inventory_slot_at(ed->inventory, slot, &def_id, &count)) {
-                const ce_item_def *def = ce_inventory_item_def(ed->inventory, def_id);
-                ImGui::PushStyleColor(ImGuiCol_Text, pal::text);
-                ImGui::Text("[%d]  %s  x%d", slot, def != NULL ? def->name : "?", count);
-                ImGui::PopStyleColor();
-                ImGui::SameLine();
-                if (ImGui::SmallButton("clear")) {
-                    ce_inventory_clear_slot(ed->inventory, slot);
-                    toast(ed, false, "Cleared slot %d", slot);
-                }
-            } else {
-                ImGui::PushStyleColor(ImGuiCol_Text, pal::faint);
-                ImGui::Text("[%d]  empty", slot);
-                ImGui::PopStyleColor();
-            }
-            ImGui::PopID();
-        }
-    }
-
-    /* --- save slots ----------------------------------------------------- */
-    section_header(ed, "SAVE SLOTS");
-    ImGui::PushStyleColor(ImGuiCol_Text, pal::faint);
-    ImGui::TextWrapped("Saves go to %s and store the current scene JSON.", kRc5SaveDir);
-    ImGui::PopStyleColor();
-    inspector_label(ed, "Slot");
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputTextWithHint("##save_slot", "slot-1", ed->save_slot, sizeof(ed->save_slot));
-    inspector_label(ed, "Title");
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputText("##save_title", ed->save_title, sizeof(ed->save_title));
-    inspector_label(ed, "Summary");
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputText("##save_summary", ed->save_summary, sizeof(ed->save_summary));
-    if (ImGui::Button("Save Scene to Slot", ImVec2(half, 0.0f))) {
-        if (!ce_savegame_slot_valid(ed->save_slot)) {
-            toast(ed, true, "Slot must be 1-47 characters: letters, digits, '_' or '-'");
-        } else {
-            size_t json_size = 0;
-            char *json = ce_scene_to_json(ed->scene, ed->registry, &json_size);
-            if (json == NULL) {
-                toast(ed, true, "Could not serialize the scene");
-            } else {
-                ce_savegame_meta meta = ce_savegame_meta_default();
-                copy_text(meta.slot, sizeof(meta.slot), ed->save_slot);
-                copy_text(meta.title, sizeof(meta.title), ed->save_title);
-                copy_text(meta.summary, sizeof(meta.summary), ed->save_summary);
-                meta.version = 1;
-                meta.timestamp = (uint64_t)time(NULL);
-                meta.playtime = (float)(ed->sim_time > 0.0 ? ed->sim_time : 0.0);
-                rc5_save_dir_ensure();
-                bool saved = ce_savegame_save(kRc5SaveDir, ed->save_slot, &meta, json,
-                                              json_size);
-                free(json);
-                if (saved) {
-                    rc5_refresh_saves(ed);
-                    toast(ed, false, "Saved '%s' (%zu bytes)", ed->save_slot, json_size);
-                } else {
-                    toast(ed, true, "Could not write save '%s'", ed->save_slot);
-                }
-            }
-        }
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Refresh List", ImVec2(half, 0.0f))) {
-        rc5_refresh_saves(ed);
-        toast(ed, false, "Found %d save%s", ed->save_list_count,
-              ed->save_list_count == 1 ? "" : "s");
-    }
-    if (ed->save_list_count <= 0) {
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::faint);
-        ImGui::TextWrapped("No valid save slots yet.");
-        ImGui::PopStyleColor();
-    }
-    for (int i = 0; i < ed->save_list_count; ++i) {
-        ce_savegame_meta &meta = ed->save_list[i];
-        char when[40];
-        rc5_format_timestamp(meta.timestamp, when, sizeof(when));
-        ImGui::PushID(i);
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::text);
-        ImGui::Text("%s  -  %s", meta.slot, meta.title[0] != '\0' ? meta.title : "(untitled)");
-        ImGui::PopStyleColor();
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::Text("%.1f KB  -  %.1f s play  -  %s", (double)meta.payload_size / 1024.0,
-                    (double)meta.playtime, when);
-        ImGui::PopStyleColor();
-        if (ImGui::SmallButton("Load"))
-            rc5_load_save_slot(ed, meta.slot);
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Delete")) {
-            if (ce_savegame_delete(kRc5SaveDir, meta.slot)) {
-                rc5_refresh_saves(ed);
-                toast(ed, false, "Deleted save '%s'", meta.slot);
-                ImGui::PopID();
-                break;
-            } else {
-                toast(ed, true, "Could not delete save");
-            }
-        }
-        ImGui::Separator();
+        ImVec2 ts = ImGui::CalcTextSize(kTabNames[tab]);
+        ImU32 tc = pal::u(active || hovered ? pal::text : pal::muted);
+        dl->PushClipRect(tab_min, tab_max, true);
+        dl->AddText(ImVec2(x + (widths[tab] - ts.x) * 0.5f, start.y + (h - ts.y) * 0.5f), tc,
+                    kTabNames[tab]);
+        dl->PopClipRect();
         ImGui::PopID();
-    }
-}
-
-static void draw_2d_tab(Editor *ed)
-{
-    panel_header(ed, "2D SYSTEMS", "PHYSICS / SPATIAL / SPRITE", pal::muted);
-    float half = (ImGui::GetContentRegionAvail().x - 6.0f) * 0.5f;
-
-    /* --- 2D physics ----------------------------------------------------- */
-    section_header(ed, "PHYSICS 2D");
-    if (ed->physics2d == NULL) {
-        ImGui::TextDisabled("Physics world unavailable.");
-    } else {
-        ImGui::Checkbox("Run simulation", &ed->physics2d_running);
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 76.0f);
-        if (ImGui::DragFloat("##phys_gravity", &ed->physics2d_gravity, 0.1f, -30.0f, 30.0f,
-                             "gravity %.1f")) {
-            ce_physics2d_set_gravity(ed->physics2d, ce_v2_make(0.0f, ed->physics2d_gravity));
-        }
-        if (ImGui::Button("Add Circle", ImVec2(half * 0.66f, 0.0f))) {
-            int n = (int)ed->physics2d_bodies.size();
-            ce_v2 pos = ce_v2_make(-2.5f + (float)(n % 6) * 1.0f, 5.5f);
-            if (rc5_add_phys_body(ed, CE_PHYSICS2D_DYNAMIC, false, pos, 0.4f, 0.4f) < 0)
-                toast(ed, true, "Could not add 2D circle");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Add Box", ImVec2(half * 0.66f, 0.0f))) {
-            int n = (int)ed->physics2d_bodies.size();
-            ce_v2 pos = ce_v2_make(2.0f - (float)(n % 6) * 1.0f, 5.5f);
-            if (rc5_add_phys_body(ed, CE_PHYSICS2D_DYNAMIC, true, pos, 0.5f, 0.35f) < 0)
-                toast(ed, true, "Could not add 2D box");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Reset", ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
-            rc5_reset_physics(ed);
-            toast(ed, false, "2D physics world reset");
-        }
-
-        ImGui::InvisibleButton("##phys_preview", ImVec2(-FLT_MIN, 150.0f));
-        ImVec2 p0 = ImGui::GetItemRectMin();
-        ImVec2 p1 = ImGui::GetItemRectMax();
-        float w = p1.x - p0.x;
-        float h = p1.y - p0.y;
-        const float min_x = -7.0f, max_x = 7.0f, min_y = -1.8f, max_y = 7.5f;
-        auto sx = [&](float x) { return p0.x + (x - min_x) / (max_x - min_x) * w; };
-        auto sy = [&](float y) { return p0.y + h - (y - min_y) / (max_y - min_y) * h; };
-        ImDrawList *dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(p0, p1, pal::u(ImVec4(0.050f, 0.056f, 0.066f, 1.0f)));
-        dl->AddRect(p0, p1, pal::u(pal::line));
-        dl->AddLine(ImVec2(sx(min_x), sy(0.0f)), ImVec2(sx(max_x), sy(0.0f)),
-                    pal::u(pal::line), 1.0f);
-        for (size_t i = 0; i < ed->physics2d_bodies.size(); ++i) {
-            const Physics2DBodyEntry &entry = ed->physics2d_bodies[i];
-            if (!ce_physics2d_body_exists(ed->physics2d, entry.handle))
-                continue;
-            ce_v2 pos = ce_physics2d_body_position(ed->physics2d, entry.handle);
-            float angle = ce_physics2d_body_angle(ed->physics2d, entry.handle);
-            ImVec2 center(sx(pos.x), sy(pos.y));
-            ImU32 outline = pal::u(i == 0 ? pal::muted : pal::accent);
-            ImU32 fill = pal::u(i == 0 ? pal::muted : pal::accent, 0.22f);
-            if (entry.box) {
-                float ca = cosf(angle), sa = sinf(angle);
-                float lx[4] = {-entry.hx, entry.hx, entry.hx, -entry.hx};
-                float ly[4] = {-entry.hy, -entry.hy, entry.hy, entry.hy};
-                ImVec2 pts[4];
-                for (int k = 0; k < 4; ++k) {
-                    float wx = pos.x + lx[k] * ca - ly[k] * sa;
-                    float wy = pos.y + lx[k] * sa + ly[k] * ca;
-                    pts[k] = ImVec2(sx(wx), sy(wy));
-                }
-                dl->AddConvexPolyFilled(pts, 4, fill);
-                dl->AddPolyline(pts, 4, outline, ImDrawFlags_Closed, 1.5f);
-            } else {
-                float rx = entry.hx / (max_x - min_x) * w;
-                float ry = entry.hx / (max_y - min_y) * h;
-                float rr = fminf(rx, ry);
-                dl->AddCircleFilled(center, rr, fill);
-                dl->AddCircle(center, rr, outline, 0, 1.5f);
-            }
-        }
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::faint);
-        ImGui::TextWrapped("%d bodies  -  circles roll and boxes rotate under gravity.",
-                           ce_physics2d_body_count(ed->physics2d));
-        ImGui::PopStyleColor();
+        x += widths[tab] + gap;
     }
 
-    /* --- spatial hash --------------------------------------------------- */
-    section_header(ed, "SPATIAL HASH");
-    if (ed->spatial == NULL) {
-        ImGui::TextDisabled("Spatial grid unavailable.");
-    } else {
-        const char *modes[] = {"Box query", "Circle query", "Point query"};
-        inspector_label(ed, "Mode");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (ImGui::BeginCombo("##spatial_mode", modes[ed->spatial_mode & 3])) {
-            for (int i = 0; i < 3; ++i) {
-                if (ImGui::Selectable(modes[i], i == ed->spatial_mode))
-                    ed->spatial_mode = i;
-            }
-            ImGui::EndCombo();
-        }
-        if (ed->spatial_mode == 0) {
-            inspector_label(ed, "Min");
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            rc5_drag2("##sp_box_min", &ed->spatial_box_min);
-            inspector_label(ed, "Max");
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            rc5_drag2("##sp_box_max", &ed->spatial_box_max);
-        } else if (ed->spatial_mode == 1) {
-            inspector_label(ed, "Center");
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            rc5_drag2("##sp_center", &ed->spatial_center);
-            inspector_label(ed, "Radius");
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::SliderFloat("##sp_radius", &ed->spatial_radius, 0.0f, 8.0f, "%.2f");
-        } else {
-            inspector_label(ed, "Point");
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            rc5_drag2("##sp_point", &ed->spatial_point);
-        }
-        rc5_spatial_query(ed);
-        if (ImGui::Button("Query", ImVec2(half, 0.0f))) {
-            rc5_spatial_query(ed);
-            toast(ed, false, "Spatial query matched %d item%s", ed->spatial_result_count,
-                  ed->spatial_result_count == 1 ? "" : "s");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Reset Items", ImVec2(half, 0.0f))) {
-            rc5_reset_spatial(ed);
-            toast(ed, false, "Spatial items reset");
-        }
-
-        ImGui::InvisibleButton("##spatial_preview", ImVec2(-FLT_MIN, 150.0f));
-        ImVec2 p0 = ImGui::GetItemRectMin();
-        ImVec2 p1 = ImGui::GetItemRectMax();
-        float w = p1.x - p0.x;
-        float h = p1.y - p0.y;
-        auto sx = [&](float x) { return p0.x + (x + 8.0f) / 16.0f * w; };
-        auto sy = [&](float y) { return p0.y + h - (y + 8.0f) / 16.0f * h; };
-        ImDrawList *dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(p0, p1, pal::u(ImVec4(0.050f, 0.056f, 0.066f, 1.0f)));
-        for (float g = -8.0f; g <= 8.01f; g += 2.0f) {
-            dl->AddLine(ImVec2(sx(g), sy(-8.0f)), ImVec2(sx(g), sy(8.0f)), pal::u(pal::line, 0.55f));
-            dl->AddLine(ImVec2(sx(-8.0f), sy(g)), ImVec2(sx(8.0f), sy(g)), pal::u(pal::line, 0.55f));
-        }
-        dl->AddRect(p0, p1, pal::u(pal::line));
-        if (ed->spatial_mode == 0) {
-            float x0 = fminf(ed->spatial_box_min.x, ed->spatial_box_max.x);
-            float x1 = fmaxf(ed->spatial_box_min.x, ed->spatial_box_max.x);
-            float y0 = fminf(ed->spatial_box_min.y, ed->spatial_box_max.y);
-            float y1 = fmaxf(ed->spatial_box_min.y, ed->spatial_box_max.y);
-            ImVec2 q0(sx(x0), sy(y1));
-            ImVec2 q1(sx(x1), sy(y0));
-            dl->AddRectFilled(q0, q1, pal::u(pal::accent, 0.12f));
-            dl->AddRect(q0, q1, pal::u(pal::accent), 0.0f, 0, 1.5f);
-        } else if (ed->spatial_mode == 1) {
-            ImVec2 c(sx(ed->spatial_center.x), sy(ed->spatial_center.y));
-            float rr = fmaxf(0.0f, ed->spatial_radius) / 16.0f * fminf(w, h);
-            dl->AddCircleFilled(c, rr, pal::u(pal::accent, 0.12f));
-            dl->AddCircle(c, rr, pal::u(pal::accent), 0, 1.5f);
-        } else {
-            ImVec2 c(sx(ed->spatial_point.x), sy(ed->spatial_point.y));
-            dl->AddLine(ImVec2(c.x - 6, c.y), ImVec2(c.x + 6, c.y), pal::u(pal::accent), 2.0f);
-            dl->AddLine(ImVec2(c.x, c.y - 6), ImVec2(c.x, c.y + 6), pal::u(pal::accent), 2.0f);
-        }
-        for (size_t i = 0; i < ed->spatial_items.size(); ++i) {
-            const SpatialItemEntry &item = ed->spatial_items[i];
-            bool hit = false;
-            for (int k = 0; k < ed->spatial_result_count; ++k)
-                if (ed->spatial_result_ids[k] == item.id)
-                    hit = true;
-            ImVec2 a(sx(item.min.x), sy(item.max.y));
-            ImVec2 b(sx(item.max.x), sy(item.min.y));
-            dl->AddRectFilled(a, b, pal::u(hit ? pal::accent : pal::text, hit ? 0.34f : 0.14f));
-            dl->AddRect(a, b, pal::u(hit ? pal::accent : pal::muted), 0.0f, 0, hit ? 2.0f : 1.0f);
-            char idbuf[16];
-            snprintf(idbuf, sizeof(idbuf), "%d", item.id);
-            dl->AddText(ImVec2(a.x + 4.0f, a.y + 2.0f), pal::u(pal::text), idbuf);
-        }
-        if (ImGui::IsItemClicked() && ed->spatial_mode == 2) {
-            ImVec2 mouse = ImGui::GetIO().MousePos;
-            if (mouse.x >= p0.x && mouse.x <= p1.x && mouse.y >= p0.y && mouse.y <= p1.y) {
-                ed->spatial_point = ce_v2_make(-8.0f + (mouse.x - p0.x) / w * 16.0f,
-                                               8.0f - (mouse.y - p0.y) / h * 16.0f);
-                rc5_spatial_query(ed);
-            }
-        }
-        char hits[200];
-        hits[0] = '\0';
-        for (int k = 0; k < ed->spatial_result_count; ++k) {
-            char idbuf[16];
-            snprintf(idbuf, sizeof(idbuf), "%s%d", k > 0 ? ", " : "", ed->spatial_result_ids[k]);
-            if (strlen(hits) + strlen(idbuf) + 2 < sizeof(hits))
-                strcat(hits, idbuf);
-        }
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::TextWrapped("%d items in grid  -  %d hit%s%s%s", ce_spatial2d_count(ed->spatial),
-                           ed->spatial_result_count, ed->spatial_result_count == 1 ? "" : "s",
-                           hits[0] != '\0' ? ": " : "", hits);
-        ImGui::PopStyleColor();
-    }
-
-    /* --- sprite animation ----------------------------------------------- */
-    section_header(ed, "SPRITE ANIMATION");
-    if (ed->sprite_player == NULL || ed->sprite_sheet == NULL || ed->sprite_clip == NULL) {
-        ImGui::TextDisabled("Sprite player unavailable.");
-    } else {
-        int cols = ce_sprite_sheet_columns(ed->sprite_sheet);
-        int rows = ce_sprite_sheet_rows(ed->sprite_sheet);
-        int frame_count = ce_sprite_sheet_frame_count(ed->sprite_sheet);
-        int current = ce_sprite_player_frame(ed->sprite_player);
-        int clip_frame = ce_sprite_player_clip_frame(ed->sprite_player);
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::Text("'%s'  -  %dx%d sheet  -  %d frames",
-                    ce_sprite_anim_name(ed->sprite_clip), cols, rows, frame_count);
-        ImGui::PopStyleColor();
-
-        ImGui::InvisibleButton("##sprite_preview", ImVec2(-FLT_MIN, 118.0f));
-        ImVec2 p0 = ImGui::GetItemRectMin();
-        ImVec2 p1 = ImGui::GetItemRectMax();
-        float w = p1.x - p0.x;
-        float h = p1.y - p0.y;
-        float cw = cols > 0 ? w / (float)cols : w;
-        float ch = rows > 0 ? h / (float)rows : h;
-        ImDrawList *dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(p0, p1, pal::u(ImVec4(0.050f, 0.056f, 0.066f, 1.0f)));
-        for (int frame = 0; frame < frame_count; ++frame) {
-            int col = cols > 0 ? frame % cols : 0;
-            int row = cols > 0 ? frame / cols : 0;
-            ImVec2 a(p0.x + col * cw, p0.y + row * ch);
-            ImVec2 b(a.x + cw, a.y + ch);
-            ImVec4 base = (frame % 2 == 0) ? pal::panel_hi : pal::raised;
-            if (frame == current)
-                base = pal::mix(base, pal::accent, 0.45f);
-            dl->AddRectFilled(ImVec2(a.x + 1.0f, a.y + 1.0f), ImVec2(b.x - 1.0f, b.y - 1.0f),
-                              pal::u(base));
-            dl->AddRect(a, b, pal::u(frame == current ? pal::accent : pal::line), 0.0f, 0,
-                        frame == current ? 2.5f : 1.0f);
-            char label[16];
-            snprintf(label, sizeof(label), "f%d", frame);
-            dl->AddText(ImVec2(a.x + 6.0f, a.y + 5.0f), pal::u(pal::text, 0.85f), label);
-            int event_n = ce_sprite_anim_event_count(ed->sprite_clip);
-            for (int e = 0; e < event_n; ++e) {
-                ce_sprite_event ev;
-                if (ce_sprite_anim_event_at(ed->sprite_clip, e, &ev) && ev.clip_frame == frame)
-                    dl->AddCircleFilled(ImVec2(b.x - 12.0f, a.y + 12.0f), 3.5f,
-                                        pal::u(pal::accent));
-            }
-        }
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::Text("clip frame %d  -  sheet frame %d  -  %.2f / %.2f s  -  %s%s",
-                    clip_frame, current, (double)ce_sprite_player_time(ed->sprite_player),
-                    (double)ce_sprite_player_duration(ed->sprite_player),
-                    ce_sprite_player_playing(ed->sprite_player) ? "playing" : "stopped",
-                    ce_sprite_player_finished(ed->sprite_player) ? " (finished)" : "");
-        ImGui::PopStyleColor();
-        if (ImGui::Button("Play", ImVec2(half, 0.0f)))
-            ce_sprite_player_play(ed->sprite_player);
-        ImGui::SameLine();
-        if (ImGui::Button("Pause", ImVec2(half, 0.0f)))
-            ce_sprite_player_pause(ed->sprite_player);
-        if (ImGui::Button("Resume", ImVec2(half, 0.0f)))
-            ce_sprite_player_resume(ed->sprite_player);
-        ImGui::SameLine();
-        if (ImGui::Button("Stop", ImVec2(half, 0.0f)))
-            ce_sprite_player_stop(ed->sprite_player);
-        if (ImGui::Button("Reset Sprite", ImVec2(half, 0.0f))) {
-            rc5_reset_sprite(ed);
-            toast(ed, false, "Sprite sheet and clip reset");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Seek 0", ImVec2(half, 0.0f)))
-            ce_sprite_player_seek(ed->sprite_player, 0.0f);
-
-        float speed = ce_sprite_player_speed(ed->sprite_player);
-        inspector_label(ed, "Speed");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (ImGui::SliderFloat("##sprite_speed", &speed, 0.0f, 4.0f, "%.2f"))
-            ce_sprite_player_set_speed(ed->sprite_player, speed);
-        float duration = ce_sprite_player_duration(ed->sprite_player);
-        float tm = ce_sprite_player_time(ed->sprite_player);
-        inspector_label(ed, "Seek");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (duration > 0.0f && ImGui::SliderFloat("##sprite_seek", &tm, 0.0f, duration, "%.2f s"))
-            ce_sprite_player_seek(ed->sprite_player, tm);
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        if (ed->sprite_events.empty())
-            ImGui::TextWrapped("Events: none yet - 'step' fires on frame 2, 'swing' on frame 5.");
-        else
-            ImGui::TextWrapped("Events fired:\n%s", ed->sprite_events.c_str());
-        ImGui::PopStyleColor();
-    }
-}
-
-static const char *rc5_bt_kind_name(ce_bt_node_kind kind)
-{
-    switch (kind) {
-    case CE_BT_SEQUENCE: return "SEQUENCE";
-    case CE_BT_SELECTOR: return "SELECTOR";
-    case CE_BT_PARALLEL: return "PARALLEL";
-    case CE_BT_INVERT: return "INVERT";
-    case CE_BT_REPEAT: return "REPEAT";
-    case CE_BT_RETRY: return "RETRY";
-    case CE_BT_COOLDOWN: return "COOLDOWN";
-    case CE_BT_TIMEOUT: return "TIMEOUT";
-    case CE_BT_FORCE_SUCCESS: return "FORCE_SUCCESS";
-    case CE_BT_FORCE_FAILURE: return "FORCE_FAILURE";
-    case CE_BT_CONDITION: return "CONDITION";
-    case CE_BT_ACTION: return "ACTION";
-    default: return "?";
-    }
-}
-
-static const char *rc5_bt_status_name(ce_bt_status status)
-{
-    switch (status) {
-    case CE_BT_RUNNING: return "RUNNING";
-    case CE_BT_SUCCESS: return "SUCCESS";
-    case CE_BT_FAILURE: return "FAILURE";
-    default: return "IDLE";
-    }
-}
-
-static void draw_ai_tab(Editor *ed)
-{
-    panel_header(ed, "AI & NAVIGATION", "NAV / STEERING / BEHAVIOR", pal::muted);
-    float half = (ImGui::GetContentRegionAvail().x - 6.0f) * 0.5f;
-
-    /* --- navigation grid ------------------------------------------------ */
-    section_header(ed, "NAVGRID");
-    if (ed->navgrid == NULL) {
-        ImGui::TextDisabled("Navgrid unavailable.");
-    } else {
-        int gw = ce_navgrid_width(ed->navgrid);
-        int gh = ce_navgrid_height(ed->navgrid);
-        float cell = ce_navgrid_cell_size(ed->navgrid);
-        ce_v2 origin = ce_navgrid_origin(ed->navgrid);
-        int walkable = 0;
-        for (int y = 0; y < gh; ++y)
-            for (int x = 0; x < gw; ++x)
-                if (ce_navgrid_is_walkable(ed->navgrid, x, y))
-                    ++walkable;
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::TextWrapped("%dx%d cells  -  %d walkable  -  click a cell to toggle a wall",
-                           gw, gh, walkable);
-        ImGui::PopStyleColor();
-
-        ImGui::InvisibleButton("##nav_preview", ImVec2(-FLT_MIN, 168.0f));
-        ImVec2 p0 = ImGui::GetItemRectMin();
-        ImVec2 p1 = ImGui::GetItemRectMax();
-        float w = p1.x - p0.x;
-        float h = p1.y - p0.y;
-        float extent_x = (float)gw * cell;
-        float extent_y = (float)gh * cell;
-        auto sx = [&](float x) { return p0.x + (x - origin.x) / extent_x * w; };
-        auto sy = [&](float y) { return p0.y + h - (y - origin.y) / extent_y * h; };
-        ImDrawList *dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(p0, p1, pal::u(ImVec4(0.050f, 0.056f, 0.066f, 1.0f)));
-        for (int y = 0; y < gh; ++y) {
-            for (int x = 0; x < gw; ++x) {
-                ImVec2 a(sx(origin.x + x * cell), sy(origin.y + (y + 1) * cell));
-                ImVec2 b(sx(origin.x + (x + 1) * cell), sy(origin.y + y * cell));
-                bool open = ce_navgrid_is_walkable(ed->navgrid, x, y);
-                dl->AddRectFilled(a, b, pal::u(open ? pal::panel_hi : pal::danger,
-                                               open ? 1.0f : 0.38f));
-                dl->AddRect(a, b, pal::u(pal::line, 0.6f));
-            }
-        }
-        if (ed->nav_flow) {
-            for (int y = 0; y < gh; ++y) {
-                for (int x = 0; x < gw; ++x) {
-                    if (!ce_navgrid_is_walkable(ed->navgrid, x, y))
-                        continue;
-                    ce_v2 center = ce_navgrid_cell_to_world(ed->navgrid, x, y);
-                    ce_v2 dir;
-                    if (!ce_navgrid_flow_direction(ed->navgrid, center, &dir))
-                        continue;
-                    if (fabsf(dir.x) + fabsf(dir.y) < 0.01f)
-                        continue;
-                    ce_v2 tip = ce_v2_make(center.x + dir.x * cell * 0.32f,
-                                           center.y + dir.y * cell * 0.32f);
-                    dl->AddLine(ImVec2(sx(center.x), sy(center.y)), ImVec2(sx(tip.x), sy(tip.y)),
-                                pal::u(pal::good, 0.85f), 1.3f);
-                }
-            }
-        }
-        if (ed->nav_path_count > 1) {
-            ImVec2 pts[128];
-            int n = ed->nav_path_count < 128 ? ed->nav_path_count : 128;
-            for (int i = 0; i < n; ++i)
-                pts[i] = ImVec2(sx(ed->nav_path[i].x), sy(ed->nav_path[i].y));
-            dl->AddPolyline(pts, n, pal::u(pal::accent), 0, 2.5f);
-        }
-        dl->AddCircleFilled(ImVec2(sx(ed->nav_start.x), sy(ed->nav_start.y)), 5.0f,
-                            pal::u(pal::good));
-        dl->AddCircle(ImVec2(sx(ed->nav_goal.x), sy(ed->nav_goal.y)), 6.0f, pal::u(pal::danger),
-                      0, 2.0f);
-        dl->AddCircleFilled(ImVec2(sx(ed->nav_goal.x), sy(ed->nav_goal.y)), 2.5f,
-                            pal::u(pal::danger));
-        dl->AddRect(p0, p1, pal::u(pal::line));
-        if (ImGui::IsItemClicked()) {
-            ImVec2 mouse = ImGui::GetIO().MousePos;
-            if (mouse.x >= p0.x && mouse.x < p1.x && mouse.y >= p0.y && mouse.y < p1.y) {
-                int cx = (int)floorf((mouse.x - p0.x) / w * extent_x / cell);
-                int cy = (int)floorf((p0.y + h - mouse.y) / h * extent_y / cell);
-                if (ce_navgrid_in_bounds(ed->navgrid, cx, cy)) {
-                    ce_navgrid_set_walkable(ed->navgrid, cx, cy,
-                                            !ce_navgrid_is_walkable(ed->navgrid, cx, cy));
-                    rc5_nav_recompute(ed);
-                }
-            }
-        }
-        inspector_label(ed, "Start");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (rc5_drag2("##nav_start", &ed->nav_start))
-            rc5_nav_recompute(ed);
-        inspector_label(ed, "Goal");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (rc5_drag2("##nav_goal", &ed->nav_goal))
-            rc5_nav_recompute(ed);
-        if (ImGui::Button("Find Path", ImVec2(half, 0.0f))) {
-            rc5_nav_recompute(ed);
-            toast(ed, ed->nav_path_count == 0, ed->nav_path_count > 0 ? "Path found" : "No path");
-        }
-        ImGui::SameLine();
-        char flow_label[48];
-        snprintf(flow_label, sizeof(flow_label), "Flow Field: %s", ed->nav_flow ? "On" : "Off");
-        if (ImGui::Button(flow_label, ImVec2(half, 0.0f))) {
-            ed->nav_flow = !ed->nav_flow;
-            rc5_nav_recompute(ed);
-        }
-        if (ImGui::Button("Clear Walls", ImVec2(half, 0.0f))) {
-            ce_navgrid_clear(ed->navgrid);
-            rc5_nav_recompute(ed);
-            toast(ed, false, "Navgrid walls cleared");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Reset Grid", ImVec2(half, 0.0f))) {
-            rc5_reset_navgrid(ed);
-            toast(ed, false, "Navgrid reset");
-        }
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        if (ed->nav_path_count > 0) {
-            ImGui::TextWrapped("Path: %d waypoints, %.2f units  -  visited %d, open peak %d",
-                               ed->nav_path_count,
-                               (double)ce_navgrid_path_length(ed->nav_path, ed->nav_path_count),
-                               ce_navgrid_last_visited(ed->navgrid),
-                               ce_navgrid_last_open_peak(ed->navgrid));
-        } else {
-            ImGui::TextWrapped("Path: none  -  visited %d, open peak %d",
-                               ce_navgrid_last_visited(ed->navgrid),
-                               ce_navgrid_last_open_peak(ed->navgrid));
-        }
-        if (ed->nav_flow)
-            ImGui::TextWrapped("Flow field reaches %d cells",
-                               ce_navgrid_flow_field_cells(ed->navgrid));
-        ImGui::PopStyleColor();
-    }
-
-    /* --- steering ------------------------------------------------------- */
-    section_header(ed, "STEERING");
-    if (ed->steering == NULL) {
-        ImGui::TextDisabled("Steering world unavailable.");
-    } else {
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::TextWrapped("%d agents  -  they arrive at the target while the scene plays (F5).",
-                           ce_steering_agent_count(ed->steering));
-        ImGui::PopStyleColor();
-        ImGui::InvisibleButton("##steer_preview", ImVec2(-FLT_MIN, 140.0f));
-        ImVec2 p0 = ImGui::GetItemRectMin();
-        ImVec2 p1 = ImGui::GetItemRectMax();
-        float w = p1.x - p0.x;
-        float h = p1.y - p0.y;
-        auto sx = [&](float x) { return p0.x + (x + 2.0f) / 12.0f * w; };
-        auto sy = [&](float y) { return p0.y + h - (y + 2.0f) / 12.0f * h; };
-        ImDrawList *dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(p0, p1, pal::u(ImVec4(0.050f, 0.056f, 0.066f, 1.0f)));
-        dl->AddRect(p0, p1, pal::u(pal::line));
-        ImVec2 target(sx(ed->steer_target.x), sy(ed->steer_target.y));
-        dl->AddLine(ImVec2(target.x - 6, target.y), ImVec2(target.x + 6, target.y),
-                    pal::u(pal::danger), 2.0f);
-        dl->AddLine(ImVec2(target.x, target.y - 6), ImVec2(target.x, target.y + 6),
-                    pal::u(pal::danger), 2.0f);
-        dl->AddCircle(target, 9.0f, pal::u(pal::danger, 0.6f));
-        float scale = fminf(w / 12.0f, h / 12.0f);
-        for (size_t i = 0; i < ed->steer_agents.size(); ++i) {
-            int agent = ed->steer_agents[i];
-            if (!ce_steering_agent_exists(ed->steering, agent))
-                continue;
-            ce_v2 pos = ce_steering_agent_position(ed->steering, agent);
-            ce_v2 vel = ce_steering_agent_velocity(ed->steering, agent);
-            ImVec2 c(sx(pos.x), sy(pos.y));
-            dl->AddCircleFilled(c, 0.35f * scale, pal::u(pal::accent, 0.3f));
-            dl->AddCircle(c, 0.35f * scale, pal::u(pal::accent), 0, 1.5f);
-            ImVec2 vtip(sx(pos.x + vel.x * 0.25f), sy(pos.y + vel.y * 0.25f));
-            dl->AddLine(c, vtip, pal::u(pal::good), 1.5f);
-        }
-        inspector_label(ed, "Target");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        rc5_drag2("##steer_target", &ed->steer_target);
-        if (ImGui::Button("Add Agent", ImVec2(half, 0.0f))) {
-            ce_steering_agent_desc desc = ce_steering_agent_desc_default();
-            int n = (int)ed->steer_agents.size();
-            desc.position = ce_v2_make(1.0f + (float)(n % 4) * 2.0f,
-                                       1.0f + (float)((n / 4) % 4) * 2.0f);
-            desc.wander_seed = (uint32_t)(100 + n * 37);
-            int agent = ce_steering_add_agent(ed->steering, &desc);
-            if (agent >= 0) {
-                ed->steer_agents.push_back(agent);
-                toast(ed, false, "Added steering agent");
-            } else {
-                toast(ed, true, "Could not add steering agent");
-            }
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Reset Agents", ImVec2(half, 0.0f))) {
-            rc5_reset_steering(ed);
-            toast(ed, false, "Steering agents reset");
-        }
-    }
-
-    /* --- blackboard ----------------------------------------------------- */
-    section_header(ed, "BLACKBOARD");
-    if (ed->blackboard == NULL) {
-        ImGui::TextDisabled("Blackboard unavailable.");
-    } else {
-        int count = ce_blackboard_count(ed->blackboard);
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::TextWrapped("%d entries  -  edit values inline", count);
-        ImGui::PopStyleColor();
-        char remove_key[CE_BLACKBOARD_KEY_LENGTH];
-        remove_key[0] = '\0';
-        for (int i = 0; i < count; ++i) {
-            const char *key = ce_blackboard_key_at(ed->blackboard, i);
-            if (key == NULL)
-                continue;
-            ImGui::PushID(i);
-            ImGui::TextUnformatted(key);
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 26.0f);
-            ce_blackboard_type type = ce_blackboard_type_of(ed->blackboard, key);
-            if (type == CE_BLACKBOARD_FLOAT) {
-                float v = 0.0f;
-                ce_blackboard_get_float(ed->blackboard, key, &v);
-                if (ImGui::DragFloat("##bb_float", &v, 0.05f))
-                    ce_blackboard_set_float(ed->blackboard, key, v);
-            } else if (type == CE_BLACKBOARD_INT) {
-                int v = 0;
-                ce_blackboard_get_int(ed->blackboard, key, &v);
-                if (ImGui::InputInt("##bb_int", &v))
-                    ce_blackboard_set_int(ed->blackboard, key, v);
-            } else if (type == CE_BLACKBOARD_BOOL) {
-                bool v = false;
-                ce_blackboard_get_bool(ed->blackboard, key, &v);
-                if (ImGui::Checkbox("##bb_bool", &v))
-                    ce_blackboard_set_bool(ed->blackboard, key, v);
-            } else if (type == CE_BLACKBOARD_VEC2) {
-                ce_v2 v = ce_v2_make(0.0f, 0.0f);
-                ce_blackboard_get_v2(ed->blackboard, key, &v);
-                if (rc5_drag2("##bb_v2", &v))
-                    ce_blackboard_set_v2(ed->blackboard, key, v);
-            } else if (type == CE_BLACKBOARD_VEC3) {
-                ce_v3 v = ce_v3_make(0.0f, 0.0f, 0.0f);
-                ce_blackboard_get_v3(ed->blackboard, key, &v);
-                float parts[3] = {v.x, v.y, v.z};
-                if (ImGui::DragFloat3("##bb_v3", parts, 0.05f))
-                    ce_blackboard_set_v3(ed->blackboard, key, ce_v3_make(parts[0], parts[1], parts[2]));
-            } else if (type == CE_BLACKBOARD_STRING) {
-                const char *sv = ce_blackboard_get_string(ed->blackboard, key);
-                char buffer[CE_BLACKBOARD_STRING_LENGTH];
-                copy_text(buffer, sizeof(buffer), sv != NULL ? sv : "");
-                if (ImGui::InputText("##bb_str", buffer, sizeof(buffer)))
-                    ce_blackboard_set_string(ed->blackboard, key, buffer);
-            } else {
-                ImGui::TextDisabled("none");
-            }
-            ImGui::SameLine();
-            if (ImGui::SmallButton("x") && remove_key[0] == '\0') {
-                copy_text(remove_key, sizeof(remove_key), key);
-            }
-            ImGui::PopID();
-        }
-        if (remove_key[0] != '\0')
-            ce_blackboard_remove(ed->blackboard, remove_key);
-
-        ImGui::Dummy(ImVec2(0.0f, 2.0f));
-        static const char *type_names[] = {"Float", "Int", "Bool", "Vec2", "Vec3", "String"};
-        if (ed->bb_new_type < 0 || ed->bb_new_type > 5)
-            ed->bb_new_type = 1;
-        inspector_label(ed, "Type");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (ImGui::BeginCombo("##bb_new_type", type_names[ed->bb_new_type])) {
-            for (int i = 0; i < 6; ++i) {
-                if (ImGui::Selectable(type_names[i], i == ed->bb_new_type))
-                    ed->bb_new_type = i;
-            }
-            ImGui::EndCombo();
-        }
-        inspector_label(ed, "Key");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##bb_new_key", "key", ed->bb_new_key, sizeof(ed->bb_new_key));
-        inspector_label(ed, "Value");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##bb_new_value", "value or x,y", ed->bb_new_value,
-                                 sizeof(ed->bb_new_value));
-        if (ImGui::Button("Set Blackboard Key", ImVec2(-FLT_MIN, 0.0f))) {
-            const char *value = ed->bb_new_value;
-            bool ok = ed->bb_new_key[0] != '\0';
-            if (ed->bb_new_type == 0) {
-                char *end = NULL;
-                float v = strtof(value, &end);
-                ok = ok && end != value && end != NULL && *end == '\0' &&
-                     ce_blackboard_set_float(ed->blackboard, ed->bb_new_key, v);
-            } else if (ed->bb_new_type == 1) {
-                char *end = NULL;
-                long v = strtol(value, &end, 10);
-                ok = ok && end != value && end != NULL && *end == '\0' &&
-                     ce_blackboard_set_int(ed->blackboard, ed->bb_new_key, (int)v);
-            } else if (ed->bb_new_type == 2) {
-                bool v = false;
-                if (strcmp(value, "true") == 0 || strcmp(value, "1") == 0 ||
-                    strcmp(value, "yes") == 0 || strcmp(value, "on") == 0)
-                    v = true;
-                else if (strcmp(value, "false") == 0 || strcmp(value, "0") == 0 ||
-                         strcmp(value, "no") == 0 || strcmp(value, "off") == 0)
-                    v = false;
-                else
-                    ok = false;
-                if (ok)
-                    ok = ce_blackboard_set_bool(ed->blackboard, ed->bb_new_key, v);
-            } else if (ed->bb_new_type == 3) {
-                float x = 0.0f, y = 0.0f;
-                ok = ok && sscanf(value, " %f , %f", &x, &y) == 2 &&
-                     ce_blackboard_set_v2(ed->blackboard, ed->bb_new_key, ce_v2_make(x, y));
-            } else if (ed->bb_new_type == 4) {
-                float x = 0.0f, y = 0.0f, z = 0.0f;
-                ok = ok && sscanf(value, " %f , %f , %f", &x, &y, &z) == 3 &&
-                     ce_blackboard_set_v3(ed->blackboard, ed->bb_new_key,
-                                          ce_v3_make(x, y, z));
-            } else {
-                ok = ok && ce_blackboard_set_string(ed->blackboard, ed->bb_new_key, value);
-            }
-            if (ok)
-                toast(ed, false, "Set '%s'", ed->bb_new_key);
-            else
-                toast(ed, true, "Could not parse or store '%s'", ed->bb_new_key);
-        }
-    }
-
-    /* --- behavior tree -------------------------------------------------- */
-    section_header(ed, "BEHAVIOR TREE");
-    if (ed->bt == NULL) {
-        ImGui::TextDisabled("Behavior tree unavailable.");
-    } else {
-        int nodes = ce_bt_node_count(ed->bt);
-        int root = ce_bt_root(ed->bt);
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::Text("%d nodes  -  %d ticks  -  root: %s", nodes, ce_bt_tick_count(ed->bt),
-                    root >= 0 ? rc5_bt_status_name(ce_bt_node_status(ed->bt, root)) : "none");
-        ImGui::PopStyleColor();
-        if (ImGui::Button("Tick Tree", ImVec2(half, 0.0f))) {
-            ce_bt_status status = ce_bt_tick(ed->bt, 1.0f / 60.0f);
-            toast(ed, false, "Behavior tree tick: %s", rc5_bt_status_name(status));
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Reset Tree", ImVec2(half, 0.0f))) {
-            ce_bt_reset(ed->bt);
-            toast(ed, false, "Behavior tree reset");
-        }
-        for (int i = 0; i < nodes; ++i) {
-            int depth = 0;
-            int parent = ce_bt_parent_of(ed->bt, i);
-            while (parent >= 0 && parent != i && depth < 32) {
-                ++depth;
-                int next = ce_bt_parent_of(ed->bt, parent);
-                if (next == parent)
-                    break;
-                parent = next;
-            }
-            if (depth > 0)
-                ImGui::Indent((float)depth * 12.0f);
-            ce_bt_status status = ce_bt_node_status(ed->bt, i);
-            ImVec4 color = pal::muted;
-            if (status == CE_BT_RUNNING)
-                color = pal::accent;
-            else if (status == CE_BT_SUCCESS)
-                color = pal::good;
-            else if (status == CE_BT_FAILURE)
-                color = pal::danger;
-            ImGui::PushStyleColor(ImGuiCol_Text, color);
-            ImGui::Text("%s  [%s]  %s", ce_bt_node_name(ed->bt, i),
-                        rc5_bt_kind_name(ce_bt_kind_of(ed->bt, i)), rc5_bt_status_name(status));
-            ImGui::PopStyleColor();
-            if (depth > 0)
-                ImGui::Unindent((float)depth * 12.0f);
-        }
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::faint);
-        ImGui::TextWrapped("SELECTOR tries ATTACK (has_ammo -> shoot) first and falls back to "
-                           "idle. Each tick consumes one ammo while ammo > 0.");
-        ImGui::PopStyleColor();
-    }
-}
-
-static void draw_audio_tab(Editor *ed)
-{
-    const char *backend = ce_audio_backend_name();
-    panel_header(ed, "AUDIO", backend != NULL ? backend : "MIXER", pal::muted);
-    if (ed->audio_mixer == NULL) {
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::faint);
-        ImGui::TextWrapped("The audio mixer could not be created in this build.");
-        ImGui::PopStyleColor();
-        return;
-    }
-    ce_audio_mixer *mixer = ed->audio_mixer;
-    float half = (ImGui::GetContentRegionAvail().x - 6.0f) * 0.5f;
-
-    /* --- mixer / device -------------------------------------------------- */
-    section_header(ed, "MIXER");
-    ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-    ImGui::Text("%d Hz  -  %d voices max  -  %d active", ce_audio_mixer_sample_rate(mixer),
-                ce_audio_mixer_max_voices(mixer), ce_audio_mixer_voice_count(mixer));
-    ImGui::PopStyleColor();
-    inspector_label(ed, "Master");
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    float master = ce_audio_mixer_master_volume(mixer);
-    if (ImGui::SliderFloat("##master_vol", &master, 0.0f, 2.0f, "%.2f"))
-        ce_audio_mixer_set_master_volume(mixer, master);
-    bool device_running = ce_audio_device_running(mixer);
-    if (ed->capture_mode)
-        ImGui::BeginDisabled();
-    if (ImGui::Button(device_running ? "Stop Device Output" : "Start Device Output",
-                      ImVec2(half, 0.0f))) {
-        if (device_running) {
-            ce_audio_device_stop(mixer);
-            toast(ed, false, "Audio device output stopped");
-        } else if (ce_audio_device_start(mixer)) {
-            toast(ed, false, "Audio device output started");
-        } else {
-            toast(ed, true, "No audio output device is available");
-        }
-    }
-    if (ed->capture_mode)
-        ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_Text, pal::faint);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(ed->capture_mode ? "Device disabled in capture mode"
-                                             : "Software mixer always works");
-    ImGui::PopStyleColor();
-
-    /* --- buses ----------------------------------------------------------- */
-    section_header(ed, "BUSES");
-    int bus_count = ce_audio_mixer_bus_count(mixer);
-    bool removed_bus = false;
-    for (int bus = 0; bus < bus_count && !removed_bus; ++bus) {
-        ImGui::PushID(bus);
-        const char *bus_name = ce_audio_mixer_bus_name(mixer, bus);
-        float gain = ce_audio_mixer_bus_gain(mixer, bus);
-        bool muted = ce_audio_mixer_bus_muted(mixer, bus);
-        bool solo = ce_audio_mixer_bus_soloed(mixer, bus);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(bus_name != NULL ? bus_name : "?");
-        ImGui::SameLine();
-        float slider_w = ImGui::GetContentRegionAvail().x - 86.0f;
-        if (slider_w < 40.0f)
-            slider_w = 40.0f;
-        ImGui::SetNextItemWidth(slider_w);
-        if (ImGui::SliderFloat("##bus_gain", &gain, 0.0f, 2.0f, "%.2f"))
-            ce_audio_mixer_bus_set_gain(mixer, bus, gain);
-        ImGui::SameLine();
-        if (ImGui::Checkbox("M##bus_mute", &muted))
-            ce_audio_mixer_bus_set_mute(mixer, bus, muted);
-        ImGui::SameLine();
-        if (ImGui::Checkbox("S##bus_solo", &solo))
-            ce_audio_mixer_bus_set_solo(mixer, bus, solo);
-
-        int parent = ce_audio_mixer_bus_parent(mixer, bus);
-        const char *parent_label = "Master";
-        if (parent >= 0) {
-            const char *pn = ce_audio_mixer_bus_name(mixer, parent);
-            if (pn != NULL)
-                parent_label = pn;
-        }
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::TextUnformatted("Route");
-        ImGui::PopStyleColor();
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (ImGui::BeginCombo("##bus_parent", parent_label)) {
-            if (ImGui::Selectable("Master", parent == CE_AUDIO_BUS_MASTER))
-                ce_audio_mixer_bus_set_parent(mixer, bus, CE_AUDIO_BUS_MASTER);
-            for (int other = 0; other < bus_count; ++other) {
-                if (other == bus)
-                    continue;
-                const char *on = ce_audio_mixer_bus_name(mixer, other);
-                if (ImGui::Selectable(on != NULL ? on : "?", parent == other))
-                    ce_audio_mixer_bus_set_parent(mixer, bus, other);
-            }
-            ImGui::EndCombo();
-        }
-        bool custom = bus >= (int)CE_AUDIO_BUS_COUNT;
-        if (custom && ImGui::SmallButton("Remove custom bus")) {
-            if (ce_audio_mixer_bus_remove(mixer, bus)) {
-                if (ed->audio_test_bus == bus)
-                    ed->audio_test_bus = CE_AUDIO_BUS_SFX;
-                toast(ed, false, "Removed custom bus");
-                removed_bus = true;
-            } else {
-                toast(ed, true, "Could not remove custom bus");
-            }
-        }
-        ImGui::PopID();
-    }
-    ImGui::PushStyleColor(ImGuiCol_Text, pal::faint);
-    ImGui::TextWrapped("%d of %d buses in use. Mute M, solo S; custom buses route to Master by "
-                       "default.", bus_count, CE_AUDIO_MAX_BUSES);
-    ImGui::PopStyleColor();
-    inspector_label(ed, "New bus");
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 84.0f);
-    ImGui::InputTextWithHint("##audio_bus_name", "bus name", ed->audio_bus_name,
-                             sizeof(ed->audio_bus_name));
-    ImGui::SameLine();
-    if (ImGui::Button("Add Bus", ImVec2(-FLT_MIN, 0.0f))) {
-        int added = ce_audio_mixer_bus_add(mixer, ed->audio_bus_name, CE_AUDIO_BUS_MASTER);
-        if (added >= 0)
-            toast(ed, false, "Added bus '%s' (id %d)", ed->audio_bus_name, added);
-        else
-            toast(ed, true, "Could not add bus (empty name or table full)");
-    }
-
-    /* --- reverb ---------------------------------------------------------- */
-    section_header(ed, "MASTER REVERB");
-    ce_audio_reverb_settings reverb = ce_audio_reverb_settings_default();
-    ce_audio_mixer_get_reverb(mixer, &reverb);
-    bool reverb_changed = false;
-    if (ImGui::Checkbox("Reverb enabled", &reverb.enabled))
-        reverb_changed = true;
-    inspector_label(ed, "Room");
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::SliderFloat("##rv_room", &reverb.room_size, 0.0f, 0.98f, "%.2f"))
-        reverb_changed = true;
-    inspector_label(ed, "Damping");
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::SliderFloat("##rv_damp", &reverb.damping, 0.0f, 1.0f, "%.2f"))
-        reverb_changed = true;
-    inspector_label(ed, "Wet");
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::SliderFloat("##rv_wet", &reverb.wet, 0.0f, 2.0f, "%.2f"))
-        reverb_changed = true;
-    inspector_label(ed, "Dry");
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::SliderFloat("##rv_dry", &reverb.dry, 0.0f, 2.0f, "%.2f"))
-        reverb_changed = true;
-    inspector_label(ed, "Width");
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::SliderFloat("##rv_width", &reverb.width, 0.0f, 1.0f, "%.2f"))
-        reverb_changed = true;
-    if (reverb_changed)
-        ce_audio_mixer_set_reverb(mixer, &reverb);
-    if (ImGui::Button("Reset Reverb Tail", ImVec2(half, 0.0f))) {
-        ce_audio_mixer_reset_reverb(mixer);
-        toast(ed, false, "Reverb tail cleared");
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Reset Effect State", ImVec2(half, 0.0f))) {
-        ce_audio_mixer_reset_effects(mixer);
-        toast(ed, false, "Bus effect state cleared");
-    }
-
-    /* --- effect chain + test tone --------------------------------------- */
-    section_header(ed, "EFFECTS & TEST TONE");
-    if (ed->audio_test_bus < CE_AUDIO_BUS_MASTER || ed->audio_test_bus >= bus_count)
-        ed->audio_test_bus = bus_count > 1 ? CE_AUDIO_BUS_SFX : 0;
-    const char *sel_name = ce_audio_mixer_bus_name(mixer, ed->audio_test_bus);
-    inspector_label(ed, "Bus");
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::BeginCombo("##fx_bus", sel_name != NULL ? sel_name : "Master")) {
-        for (int pick = -1; pick < bus_count; ++pick) {
-            const char *bn = ce_audio_mixer_bus_name(mixer, pick);
-            if (ImGui::Selectable(bn != NULL ? bn : "?", pick == ed->audio_test_bus))
-                ed->audio_test_bus = pick;
-        }
-        ImGui::EndCombo();
-    }
-    int fx_count = ce_audio_mixer_effect_count(mixer, ed->audio_test_bus);
-    bool fx_removed = false;
-    for (int i = 0; i < fx_count; ++i) {
-        ImGui::PushID(i);
-        int fx_type = ce_audio_mixer_effect_type(mixer, ed->audio_test_bus, i);
-        const char *fx_name = ce_audio_fx_type_name((ce_audio_fx_type)fx_type);
-        bool enabled = ce_audio_mixer_effect_enabled(mixer, ed->audio_test_bus, i);
-        ImGui::AlignTextToFramePadding();
-        ImGui::Text("%d. %s", i, fx_name);
-        ImGui::SameLine();
-        if (ImGui::Checkbox("on", &enabled))
-            ce_audio_mixer_effect_set_enabled(mixer, ed->audio_test_bus, i, enabled);
-        ImGui::SameLine();
-        if (ImGui::SmallButton("remove")) {
-            if (ce_audio_mixer_effect_remove(mixer, ed->audio_test_bus, i)) {
-                toast(ed, false, "Removed effect");
-                fx_removed = true;
-            }
-        }
-        ImGui::PopID();
-        if (fx_removed)
-            break;
-    }
-    if (fx_count == 0)
-        ImGui::TextDisabled("No effects on this bus.");
-    if (ed->audio_fx_choice < 0 || ed->audio_fx_choice >= CE_AUDIO_FX_TYPE_COUNT)
-        ed->audio_fx_choice = 0;
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 98.0f);
-    if (ImGui::BeginCombo("##fx_type",
-                          ce_audio_fx_type_name((ce_audio_fx_type)ed->audio_fx_choice))) {
-        for (int i = 0; i < CE_AUDIO_FX_TYPE_COUNT; ++i) {
-            if (ImGui::Selectable(ce_audio_fx_type_name((ce_audio_fx_type)i),
-                                  i == ed->audio_fx_choice))
-                ed->audio_fx_choice = i;
-        }
-        ImGui::EndCombo();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Add Effect", ImVec2(-FLT_MIN, 0.0f))) {
-        int added = ce_audio_mixer_effect_add(mixer, ed->audio_test_bus,
-                                              (ce_audio_fx_type)ed->audio_fx_choice, NULL);
-        if (added >= 0)
-            toast(ed, false, "Added %s to %s",
-                  ce_audio_fx_type_name((ce_audio_fx_type)ed->audio_fx_choice),
-                  sel_name != NULL ? sel_name : "bus");
-        else
-            toast(ed, true, "Could not add effect (chain full)");
-    }
-    if (ImGui::Button("Play Test Tone", ImVec2(half, 0.0f))) {
-        if (ed->audio_voice != CE_AUDIO_VOICE_INVALID) {
-            ce_audio_voice_stop(mixer, ed->audio_voice);
-            ed->audio_voice = CE_AUDIO_VOICE_INVALID;
-        }
-        if (ed->audio_tone != NULL) {
-            ce_audio_sound_destroy(ed->audio_tone);
-            ed->audio_tone = NULL;
-        }
-        ed->audio_tone = ce_audio_sound_create_tone(440.0f, 0.8f, 0.45f, CE_AUDIO_WAVE_SINE);
-        if (ed->audio_tone == NULL) {
-            toast(ed, true, "Could not build the test tone");
-        } else {
-            ce_audio_voice_desc desc = ce_audio_voice_desc_default();
-            desc.volume = 0.5f;
-            int voice_bus = ed->audio_test_bus == CE_AUDIO_BUS_MASTER ? (int)CE_AUDIO_BUS_SFX
-                                                                      : ed->audio_test_bus;
-            desc.bus = (ce_audio_bus)voice_bus;
-            desc.reverb_send = ce_audio_mixer_reverb_enabled(mixer) ? 0.4f : 0.0f;
-            ed->audio_voice = ce_audio_mixer_play(mixer, ed->audio_tone, &desc);
-            if (ed->audio_voice == CE_AUDIO_VOICE_INVALID)
-                toast(ed, true, "Could not start the test voice");
-            else
-                toast(ed, false, "Playing 440 Hz test tone");
-        }
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Stop Test Tone", ImVec2(half, 0.0f))) {
-        if (ed->audio_voice != CE_AUDIO_VOICE_INVALID)
-            ce_audio_voice_stop(mixer, ed->audio_voice);
-        ed->audio_voice = CE_AUDIO_VOICE_INVALID;
-        toast(ed, false, "Stopped test tone");
-    }
-    ImGui::PushStyleColor(ImGuiCol_Text, pal::faint);
-    ImGui::TextWrapped("The software mixer renders into the selected bus; start device output "
-                       "to hear it. The tone is mono 44.1 kHz and routed through the bus, its "
-                       "effects, master reverb and master gain.");
-    ImGui::PopStyleColor();
-}
-
-static void draw_events_tab(Editor *ed)
-{
-    panel_header(ed, "EVENTS", "BUS / LOCALIZATION", pal::muted);
-    float half = (ImGui::GetContentRegionAvail().x - 6.0f) * 0.5f;
-
-    /* --- event bus ------------------------------------------------------- */
-    section_header(ed, "EVENT BUS");
-    if (ed->eventbus == NULL) {
-        ImGui::TextDisabled("Event bus unavailable.");
-    } else {
-        ce_eventbus *bus = ed->eventbus;
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::Text("%d listeners  -  %d queued (%d ready)", ce_eventbus_listener_count(bus),
-                    ce_eventbus_pending(bus), ce_eventbus_pending_ready(bus));
-        ImGui::Text("%d emitted  -  %d handler calls  -  %d sticky", ce_eventbus_total_emitted(bus),
-                    ce_eventbus_total_calls(bus), ce_eventbus_sticky_count(bus));
-        ImGui::PopStyleColor();
-        inspector_label(ed, "Name");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##event_name", "player_hit", ed->event_name,
-                                 sizeof(ed->event_name));
-        inspector_label(ed, "Number");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputDouble("##event_number", &ed->event_number, 0.0, 0.0, "%.3f");
-        inspector_label(ed, "Delay");
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 82.0f);
-        ImGui::DragFloat("##event_delay", &ed->event_delay, 0.05f, 0.0f, 30.0f, "%.2f s");
-        ImGui::SameLine();
-        ImGui::Checkbox("Sticky", &ed->event_sticky);
-
-        if (ImGui::Button(ed->event_sticky ? "Emit Sticky" : "Emit", ImVec2(half, 0.0f))) {
-            int calls = 0;
-            if (ed->event_sticky) {
-                if (ce_eventbus_emit_sticky(bus, ed->event_name, NULL, ed->event_number))
-                    calls = ce_eventbus_subscriber_count(bus, "*");
-                else
-                    calls = -1;
-            } else {
-                calls = ce_eventbus_emit(bus, ed->event_name, NULL, ed->event_number);
-            }
-            if (calls < 0)
-                toast(ed, true, "Invalid event name");
-            else
-                toast(ed, false, "Emitted '%s' (%d handler%s)", ed->event_name, calls,
-                      calls == 1 ? "" : "s");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Force Sticky", ImVec2(half, 0.0f))) {
-            if (ce_eventbus_emit_sticky(bus, ed->event_name, NULL, ed->event_number))
-                toast(ed, false, "Stored and emitted sticky '%s'", ed->event_name);
-            else
-                toast(ed, true, "Could not emit sticky event");
-        }
-        if (ImGui::Button("Enqueue", ImVec2(half, 0.0f))) {
-            if (ce_eventbus_enqueue(bus, ed->event_name, NULL, ed->event_number))
-                toast(ed, false, "Queued '%s'", ed->event_name);
-            else
-                toast(ed, true, "Could not queue event");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Enqueue Delayed", ImVec2(half, 0.0f))) {
-            if (ce_eventbus_enqueue_delayed(bus, ed->event_name, NULL, ed->event_number,
-                                            ed->event_delay))
-                toast(ed, false, "Queued '%s' in %.2f s", ed->event_name, ed->event_delay);
-            else
-                toast(ed, true, "Could not queue delayed event");
-        }
-        if (ImGui::Button("Flush Ready", ImVec2(half, 0.0f))) {
-            int calls = ce_eventbus_flush(bus);
-            toast(ed, calls == 0, "Flushed ready events (%d handler%s)", calls,
-                  calls == 1 ? "" : "s");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Clear Queue", ImVec2(half, 0.0f))) {
-            ce_eventbus_clear_queue(bus);
-            toast(ed, false, "Event queue cleared");
-        }
-        if (ImGui::Button("Clear Sticky", ImVec2(half, 0.0f))) {
-            ce_eventbus_clear_sticky(bus, NULL);
-            toast(ed, false, "Sticky events cleared");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Clear History", ImVec2(half, 0.0f))) {
-            ce_eventbus_clear_history(bus);
-            ed->event_log.clear();
-            toast(ed, false, "Event history cleared");
-        }
-        float next_due = ce_eventbus_next_due(bus);
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::faint);
-        if (next_due >= 0.0f)
-            ImGui::TextWrapped("Next queued event due in %.2f s (queue flushes each frame).",
-                               (double)next_due);
-        else
-            ImGui::TextWrapped("Queue is empty; delayed events flush automatically each frame.");
-        ImGui::PopStyleColor();
-
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::TextUnformatted("Wildcard listener log (newest first)");
-        ImGui::PopStyleColor();
-        ImGui::BeginChild("##event_log", ImVec2(0.0f, 86.0f), ImGuiChildFlags_Borders);
-        if (ed->event_log.empty()) {
-            ImGui::TextDisabled("No events delivered yet.");
-        } else {
-            for (std::deque<std::string>::const_reverse_iterator it = ed->event_log.rbegin();
-                 it != ed->event_log.rend(); ++it)
-                ImGui::TextUnformatted(it->c_str());
-        }
-        ImGui::EndChild();
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::TextUnformatted("Bus history (last 32, newest first)");
-        ImGui::PopStyleColor();
-        ImGui::BeginChild("##event_history", ImVec2(0.0f, 72.0f), ImGuiChildFlags_Borders);
-        int hist_n = ce_eventbus_history_count(bus);
-        if (hist_n <= 0) {
-            ImGui::TextDisabled("No history yet.");
-        } else {
-            for (int i = hist_n - 1; i >= 0; --i) {
-                char hname[64];
-                double hnumber = 0.0;
-                if (ce_eventbus_history_at(bus, i, hname, sizeof(hname), &hnumber))
-                    ImGui::Text("%2d. %s   x %.3g", i, hname, hnumber);
-            }
-        }
-        ImGui::EndChild();
-    }
-
-    /* --- localization ---------------------------------------------------- */
-    section_header(ed, "LOCALIZATION");
-    if (ed->localization == NULL) {
-        ImGui::TextDisabled("Localization tables unavailable.");
-    } else {
-        ce_localization *loc = ed->localization;
-        const char *active = ce_localization_language(loc);
-        const char *fallback = ce_localization_fallback(loc);
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::Text("Active: %s   Fallback: %s   %d language%s", active != NULL ? active : "(none)",
-                    fallback != NULL && fallback[0] != '\0' ? fallback : "(none)",
-                    ce_localization_language_count(loc),
-                    ce_localization_language_count(loc) == 1 ? "" : "s");
-        ImGui::PopStyleColor();
-        inspector_label(ed, "Language");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##loc_language", "en", ed->loc_language,
-                                 sizeof(ed->loc_language));
-        if (ImGui::Button("Set Active", ImVec2(half, 0.0f))) {
-            if (ce_localization_set_language(loc, ed->loc_language))
-                toast(ed, false, "Active language is now '%s'", ed->loc_language);
-            else
-                toast(ed, true, "Invalid language name");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Set Fallback", ImVec2(half, 0.0f))) {
-            if (ce_localization_set_fallback(loc, ed->loc_language))
-                toast(ed, false, "Fallback language is now '%s'", ed->loc_language);
-            else
-                toast(ed, true, "Invalid fallback language");
-        }
-        int lang_n = ce_localization_language_count(loc);
-        for (int i = 0; i < lang_n; ++i) {
-            const char *lang = ce_localization_language_at(loc, i);
-            if (lang == NULL)
-                continue;
-            char chip[64];
-            snprintf(chip, sizeof(chip), "%s%s", lang,
-                     active != NULL && strcmp(lang, active) == 0 ? " *" : "");
-            if (ImGui::SmallButton(chip))
-                ce_localization_set_language(loc, lang);
-            if (i + 1 < lang_n)
-                ImGui::SameLine();
-        }
-        inspector_label(ed, "Key");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##loc_key", "menu.play", ed->loc_key, sizeof(ed->loc_key));
-        inspector_label(ed, "Value");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputText("##loc_value", ed->loc_value, sizeof(ed->loc_value));
-        if (ImGui::Button("Set Entry", ImVec2(half, 0.0f))) {
-            const char *lang = active != NULL ? active : "en";
-            if (ce_localization_set_entry(loc, lang, ed->loc_key, ed->loc_value))
-                toast(ed, false, "Set %s/%s", lang, ed->loc_key);
-            else
-                toast(ed, true, "Could not set entry");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Remove Entry", ImVec2(half, 0.0f))) {
-            const char *lang = active != NULL ? active : "en";
-            if (ce_localization_remove_entry(loc, lang, ed->loc_key))
-                toast(ed, false, "Removed %s/%s", lang, ed->loc_key);
-            else
-                toast(ed, true, "Entry not found");
-        }
-
-        const char *entry_lang = active != NULL ? active : "en";
-        int entry_n = ce_localization_entry_count(loc, entry_lang);
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::Text("%d entries for '%s'", entry_n, entry_lang);
-        ImGui::PopStyleColor();
-        bool removed_entry = false;
-        for (int i = 0; i < entry_n && !removed_entry; ++i) {
-            const char *key = ce_localization_key_at(loc, entry_lang, i);
-            const char *value = ce_localization_value_at(loc, entry_lang, i);
-            if (key == NULL || value == NULL)
-                continue;
-            ImGui::PushID(i);
-            ImGui::PushStyleColor(ImGuiCol_Text, pal::text);
-            ImGui::TextWrapped("%s = %s", key, value);
-            ImGui::PopStyleColor();
-            ImGui::SameLine();
-            if (ImGui::SmallButton("x"))
-                removed_entry = ce_localization_remove_entry(loc, entry_lang, key);
-            ImGui::PopID();
-        }
-
-        inspector_label(ed, "Name");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputText("##loc_name", ed->loc_name, sizeof(ed->loc_name));
-        const char *direct = ce_localization_get(loc, ed->loc_key);
-        const char *names[] = {"name"};
-        const char *values[] = {ed->loc_name};
-        char formatted[160];
-        const char *greet = ce_localization_format(loc, "greet", names, values, 1, formatted,
-                                                   sizeof(formatted));
-        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
-        ImGui::TextWrapped("Lookup %s: %s", ed->loc_key, direct != NULL ? direct : "(null)");
-        if (greet != NULL)
-            ImGui::TextWrapped("Format greet: %s", greet);
-        int missing = ce_localization_missing_count(loc);
-        if (missing > 0) {
-            ImGui::Text("%d missing key%s:", missing, missing == 1 ? "" : "s");
-            for (int i = 0; i < missing && i < 6; ++i) {
-                const char *mk = ce_localization_missing_at(loc, i);
-                if (mk != NULL)
-                    ImGui::BulletText("%s", mk);
-            }
-        } else {
-            ImGui::TextUnformatted("No missing keys recorded.");
-        }
-        ImGui::PopStyleColor();
-    }
+    float line_y = start.y + h + 3.0f;
+    dl->AddLine(ImVec2(start.x, line_y), ImVec2(start.x + avail, line_y), pal::u(pal::line), 1.0f);
+    ImGui::SetCursorScreenPos(ImVec2(start.x, line_y + 7.0f));
+    ImGui::PopFont();
 }
 
 static void draw_inspector(Editor *ed, float x, float y, float width, float height)
@@ -8538,55 +6571,24 @@ static void draw_inspector(Editor *ed, float x, float y, float width, float heig
     ImGui::SetNextWindowPos(ImVec2(x, y));
     ImGui::SetNextWindowSize(ImVec2(width, height));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, pal::panel);
-    ImGui::PushStyleColor(ImGuiCol_Border, pal::line);
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     ImGui::Begin("##inspector", NULL,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav |
                      ImGuiWindowFlags_NoBringToFrontOnFocus);
 
-    /* A two-row strip keeps all ten panel tabs readable at narrow widths. */
-    static const char *kTabNames[10] = {"Inspector", "World", "Assets", "Animate", "Python",
-                                        "Gameplay", "2D", "AI", "Audio", "Events"};
-    if (ed->right_tab < 0 || ed->right_tab > 9)
+    if (ed->right_tab < 0 || ed->right_tab > 4)
         ed->right_tab = 0;
-    if (ed->right_tab_request >= 0 && ed->right_tab_request <= 9)
+    if (ed->right_tab_request >= 0 && ed->right_tab_request <= 4)
         ed->right_tab = ed->right_tab_request;
     ed->right_tab_request = -1;
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 2.0f));
-    float strip_w = ImGui::GetContentRegionAvail().x;
-    float tab_w = (strip_w - 8.0f) / 5.0f;
-    for (int tab = 0; tab < 10; ++tab) {
-        if (tab % 5 != 0)
-            ImGui::SameLine();
-        bool active = ed->right_tab == tab;
-        ImVec4 bg_col = active ? pal::accent_soft : pal::panel_hi;
-        ImVec4 hover_col = active ? pal::accent_soft : pal::raised;
-        ImVec4 text_col = active ? pal::accent : pal::muted;
-        ImGui::PushStyleColor(ImGuiCol_Button, bg_col);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hover_col);
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, hover_col);
-        ImGui::PushStyleColor(ImGuiCol_Text, text_col);
-        ImGui::PushID(tab);
-        if (ImGui::Button(kTabNames[tab], ImVec2(tab_w, 24.0f)))
-            ed->right_tab = tab;
-        ImGui::PopID();
-        ImGui::PopStyleColor(4);
-    }
-    ImGui::PopStyleVar(2);
-    ImGui::Dummy(ImVec2(0.0f, 2.0f));
-    ImGui::Separator();
+    draw_panel_tabs(ed);
     switch (ed->right_tab) {
     case 0: draw_inspector_tab(ed); break;
     case 1: draw_world_tab(ed); break;
     case 2: draw_assets_tab(ed); break;
     case 3: draw_anim_tab(ed); break;
-    case 4: draw_script_tab(ed); break;
-    case 5: draw_gameplay_tab(ed); break;
-    case 6: draw_2d_tab(ed); break;
-    case 7: draw_ai_tab(ed); break;
-    case 8: draw_audio_tab(ed); break;
-    default: draw_events_tab(ed); break;
+    default: draw_script_tab(ed); break;
     }
 
     ImGui::End();
@@ -9144,8 +7146,8 @@ static void draw_status_bar(Editor *ed, float y, float width, float height)
 {
     ImGui::SetNextWindowPos(ImVec2(0.0f, y));
     ImGui::SetNextWindowSize(ImVec2(width, height));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 4.0f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.056f, 0.061f, 0.072f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 3.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal::bg);
     ImGui::PushStyleColor(ImGuiCol_Border, pal::line);
     ImGui::Begin("##status", NULL,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
@@ -9156,51 +7158,78 @@ static void draw_status_bar(Editor *ed, float y, float width, float height)
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 start = ImGui::GetCursorScreenPos();
     float line_h = ImGui::GetTextLineHeight();
-    dl->AddCircleFilled(ImVec2(start.x + 4.0f, start.y + line_h * 0.5f),
-                        3.2f, pal::u(ed->dirty ? pal::accent : pal::good), 14);
+
+    ImVec4 state_col = ed->dirty ? pal::accent : pal::good;
+    dl->AddCircleFilled(ImVec2(start.x + 4.0f, start.y + line_h * 0.5f), 3.0f,
+                        pal::u(state_col), 14);
     ImGui::Dummy(ImVec2(12.0f, 0.0f));
     ImGui::SameLine(0.0f, 4.0f);
-    ImGui::PushStyleColor(ImGuiCol_Text, ed->dirty ? pal::accent : pal::good);
-    ImGui::TextUnformatted(ed->dirty ? "Unsaved changes" : "All changes saved");
+    ImGui::PushStyleColor(ImGuiCol_Text, state_col);
+    ImGui::TextUnformatted(ed->dirty ? "Unsaved" : "Saved");
     ImGui::PopStyleColor();
 
-    ImGui::SameLine(0.0f, 18.0f);
-    ImGui::TextUnformatted("/");
-    ImGui::PushStyleColor(ImGuiCol_Text, pal::text);
+    ImGui::SameLine(0.0f, 8.0f);
+    ImGui::PushStyleColor(ImGuiCol_Text, pal::faint);
+    ImGui::TextUnformatted("·");
+    ImGui::PopStyleColor();
 
     const char *file_label = ed->file_path[0] != '\0' ? base_name(ed->file_path) : "Untitled scene";
-    ImGui::SameLine(0.0f, 18.0f);
+    ImGui::SameLine(0.0f, 8.0f);
+    ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
     ImGui::TextUnformatted(file_label);
+    ImGui::PopStyleColor();
 
-    char ver[64];
-    snprintf(ver, sizeof(ver), "v%s", CE_VERSION_STATUS);
-    float ver_w = ImGui::CalcTextSize(ver).x;
-    float ver_x = width - ver_w - 18.0f;
-    if (ver_x > ImGui::GetCursorPosX()) {
-        ImGui::SameLine(ver_x);
-        ImGui::TextUnformatted(ver);
-    }
-
+    /* Right cluster: simulation state, scene stats and version. */
     const ce_render_stats *st = &ed->stats;
     int entities = ce_scene_entity_count(ed->scene);
     int selected = ce_workshop_selection_count(ed->workshop);
-    char stats_buf[320];
+    int alive_particles = ed->particles != NULL ? ce_particles_count(ed->particles) : 0;
+    char stats_buf[256];
+    snprintf(stats_buf, sizeof(stats_buf), "FPS %.0f  ·  TRIS %d  ·  ENT %d  ·  SEL %d  ·  BODIES %d  ·  PARTICLES %d",
+             ed->fps, st->triangles, entities, selected, (int)ed->bodies.size(), alive_particles);
+    char ver[64];
+    snprintf(ver, sizeof(ver), "v%s", CE_VERSION_STATUS);
+
+    const bool sim_active = ed->sim_state != SIM_STOPPED;
     const char *sim_label = ed->sim_state == SIM_PLAYING ? "PLAYING"
                             : ed->sim_state == SIM_PAUSED ? "PAUSED"
-                                                          : "EDIT";
-    int alive_particles = ed->particles != NULL ? ce_particles_count(ed->particles) : 0;
-    snprintf(stats_buf, sizeof(stats_buf),
-             "FPS %.0f   TRIS %d   ENT %d   SEL %d   SIM %s   BODIES %d   PARTICLES %d",
-             ed->fps, st->triangles, entities, selected, sim_label, (int)ed->bodies.size(),
-             alive_particles);
+                                                          : "";
+    ImVec4 sim_col = ed->sim_state == SIM_PLAYING ? pal::good : pal::accent;
+
     float stats_w = ImGui::CalcTextSize(stats_buf).x;
-    float stats_x = ver_x - stats_w - 22.0f;
-    if (stats_x > ImGui::GetCursorPosX() + 8.0f) {
-        ImGui::SameLine(stats_x);
+    float ver_w = ImGui::CalcTextSize(ver).x;
+    float sim_w = sim_active ? ImGui::CalcTextSize(sim_label).x + 18.0f : 0.0f;
+    float right_total = stats_w + ver_w + sim_w + 14.0f + (sim_active ? 8.0f : 0.0f);
+    float cluster_x = width - right_total - 12.0f;
+    if (cluster_x > ImGui::GetCursorPosX() + 12.0f) {
+        ImGui::SameLine(cluster_x);
+        if (sim_active) {
+            ImVec2 p = ImGui::GetCursorScreenPos();
+            dl->AddCircleFilled(ImVec2(p.x + 4.0f, p.y + line_h * 0.5f), 3.0f, pal::u(sim_col), 12);
+            ImGui::Dummy(ImVec2(11.0f, 0.0f));
+            ImGui::SameLine(0.0f, 1.0f);
+            ImGui::PushStyleColor(ImGuiCol_Text, sim_col);
+            ImGui::TextUnformatted(sim_label);
+            ImGui::PopStyleColor();
+            ImGui::SameLine(0.0f, 9.0f);
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
         ImGui::TextUnformatted(stats_buf);
+        ImGui::PopStyleColor();
+        ImGui::SameLine(0.0f, 14.0f);
+        ImGui::PushStyleColor(ImGuiCol_Text, pal::faint);
+        ImGui::TextUnformatted(ver);
+        ImGui::PopStyleColor();
+    } else {
+        float ver_x = width - ver_w - 12.0f;
+        if (ver_x > ImGui::GetCursorPosX() + 8.0f) {
+            ImGui::SameLine(ver_x);
+            ImGui::PushStyleColor(ImGuiCol_Text, pal::faint);
+            ImGui::TextUnformatted(ver);
+            ImGui::PopStyleColor();
+        }
     }
 
-    ImGui::PopStyleColor();
     ImGui::PopFont();
     ImGui::End();
     ImGui::PopStyleColor(2);
@@ -9312,7 +7341,9 @@ static void draw_modals(Editor *ed)
         ImGui::TextUnformatted("CARDBOARD WORKSHOP");
         ImGui::PopStyleColor();
         ImGui::PopFont();
-        ImGui::TextUnformatted("Cardboard Engine 1.0.0 Release Candidate 1");
+        char version_line[64];
+        snprintf(version_line, sizeof(version_line), "Cardboard Engine %s", CE_VERSION_STRING);
+        ImGui::TextUnformatted(version_line);
         ImGui::PushStyleColor(ImGuiCol_Text, pal::muted);
         ImGui::Text("Version %s (%s)", CE_VERSION_STRING, CE_VERSION_STATUS);
         ImGui::PopStyleColor();
@@ -9609,42 +7640,112 @@ static void draw_modals(Editor *ed)
 /* Frame assembly and app entry                                              */
 /* ------------------------------------------------------------------------- */
 
+static bool draw_splitter(const char *id, float x, float y, float w, float h, bool vertical)
+{
+    ImGui::SetNextWindowPos(ImVec2(x, y));
+    ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    ImGui::Begin(id, NULL,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav |
+                     ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar |
+                     ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBringToFrontOnFocus);
+    ImGui::InvisibleButton("##grip", ImVec2(w, h));
+    bool hovered = ImGui::IsItemHovered();
+    bool active = ImGui::IsItemActive();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    bool hot = hovered || active;
+    if (vertical) {
+        float cx = x + w * 0.5f;
+        dl->AddLine(ImVec2(cx, y + 2.0f), ImVec2(cx, y + h - 2.0f),
+                    pal::u(hot ? pal::accent : pal::line, hot ? 0.95f : 0.8f),
+                    hot ? 2.0f : 1.0f);
+        if (hovered)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    } else {
+        float cy = y + h * 0.5f;
+        dl->AddLine(ImVec2(x + 2.0f, cy), ImVec2(x + w - 2.0f, cy),
+                    pal::u(hot ? pal::accent : pal::line, hot ? 0.95f : 0.8f),
+                    hot ? 2.0f : 1.0f);
+        if (hovered)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar();
+    return active;
+}
+
 static void draw_frame(Editor *ed, int width, int height, float dt)
 {
     float W = (float)width, H = (float)height;
     float menu_h = 28.0f;
     draw_menu_bar(ed, &menu_h);
-    float toolbar_h = 50.0f;
-    float status_h = 26.0f;
+    float toolbar_h = 44.0f;
+    float status_h = 24.0f;
+    float gutter = 6.0f;
     float content_y = menu_h + toolbar_h;
     float content_h = fmaxf(H - content_y - status_h, 100.0f);
-    float side = ce_clampf(W * 0.235f, 280.0f, 380.0f);
-    if (side * 2.0f > W - 280.0f)
-        side = fmaxf(160.0f, (W - 280.0f) * 0.5f);
-    float center_x = side;
-    float center_w = fmaxf(W - side * 2.0f, 120.0f);
+
+    float center_min = W >= 900.0f ? 300.0f : 100.0f;
+    float left = ed->left_panel_w > 0.0f ? ed->left_panel_w : ce_clampf(W * 0.205f, 236.0f, 340.0f);
+    float right = ed->right_panel_w > 0.0f ? ed->right_panel_w : ce_clampf(W * 0.235f, 292.0f, 396.0f);
+    float side_budget = fmaxf(W - gutter * 2.0f - center_min, 120.0f);
+    if (left + right > side_budget) {
+        float k = side_budget / (left + right);
+        left = fmaxf(k * left, 90.0f);
+        right = fmaxf(side_budget - left, 90.0f);
+    }
+
+    float center_x = left + gutter;
+    float right_x = W - right;
+    float center_w = fmaxf(W - left - right - gutter * 2.0f, 40.0f);
 
     float viewport_h = content_h;
     float console_h = 0.0f;
-    if (ed->show_console) {
-        console_h = ce_clampf(content_h * 0.30f, 150.0f, 260.0f);
-        viewport_h = fmaxf(content_h - console_h, 120.0f);
-        console_h = content_h - viewport_h;
+    bool show_console = ed->show_console && content_h > 150.0f;
+    if (show_console) {
+        float auto_h = ce_clampf(content_h * 0.28f, 130.0f, 260.0f);
+        float max_console = fmaxf(content_h - gutter - fminf(80.0f, content_h * 0.4f), 50.0f);
+        console_h = ed->console_h > 0.0f ? ed->console_h : auto_h;
+        console_h = ce_clampf(console_h, 50.0f, max_console);
+        viewport_h = content_h - console_h - gutter;
     }
 
     draw_toolbar(ed, menu_h, W, toolbar_h);
-    draw_hierarchy(ed, 0.0f, content_y, side, content_h);
-    draw_inspector(ed, W - side, content_y, side, content_h);
+    draw_hierarchy(ed, 0.0f, content_y, left, content_h);
+    draw_inspector(ed, right_x, content_y, right, content_h);
     draw_viewport_window(ed, center_x, content_y, center_w, viewport_h, W, H, dt,
                          !ed->capture_mode);
-    if (ed->show_console)
-        draw_console_window(ed, center_x, content_y + viewport_h, center_w, console_h);
+    if (show_console)
+        draw_console_window(ed, center_x, content_y + viewport_h + gutter, center_w, console_h);
+
+    /* Draggable splitters sit in the gutters between panels. */
+    ImGuiIO &io = ImGui::GetIO();
+    if (draw_splitter("##split_left", left, content_y, gutter, content_h, true)) {
+        float max_left = fmaxf(W - right - gutter * 2.0f - center_min, 150.0f);
+        ed->left_panel_w = ce_clampf(left + io.MouseDelta.x, 150.0f, max_left);
+    }
+    if (draw_splitter("##split_right", right_x - gutter, content_y, gutter, content_h, true)) {
+        float max_right = fmaxf(W - left - gutter * 2.0f - center_min, 220.0f);
+        ed->right_panel_w = ce_clampf(right - io.MouseDelta.x, 256.0f, max_right);
+    }
+    if (show_console &&
+        draw_splitter("##split_console", center_x, content_y + viewport_h, center_w, gutter,
+                      false)) {
+        float max_console = fmaxf(content_h - gutter - 80.0f, 60.0f);
+        ed->console_h = ce_clampf(console_h - io.MouseDelta.y, 60.0f, max_console);
+    }
+
     draw_status_bar(ed, H - status_h, W, status_h);
     draw_toasts(ed, ImVec2(center_x, content_y),
                 ImVec2(center_x + center_w, content_y + viewport_h));
     handle_shortcuts(ed);
     draw_modals(ed);
 }
+
 
 static bool capture_frame(ce_framebuffer *framebuffer, const char *path)
 {
@@ -9688,14 +7789,15 @@ static bool capture_frame(ce_framebuffer *framebuffer, const char *path)
 static void print_usage(const char *program)
 {
     printf("Cardboard Workshop - Cardboard Engine editor\n");
-    printf("  %s [--open FILE] [--capture PATH] [--size WxH] [--frames N] [--hidden]\n", program);
+    printf("  %s [--open FILE] [--capture PATH] [--size WxH] [--frames N] [--hidden] [--tab N|NAME]\n",
+           program);
     printf("  Controls: RMB or Alt+LMB orbit, MMB pan, wheel zoom, LMB select, Ctrl+LMB multi-select,\n");
     printf("            W/E/R move/rotate/scale, F frame, Shift+F frame all, Tab cycle selection,\n");
     printf("            G snap, H hide, Ctrl+D duplicate, Del delete, Ctrl+A select all,\n");
     printf("            F5 play/resume, F6 pause, Shift+F5 stop, F7 step,\n");
     printf("            Ctrl+Z undo, Ctrl+Shift+Z redo, Ctrl+S save, Ctrl+O open,\n");
     printf("            ` toggles the command console (type help there).\n");
-    printf("  Right panel tabs: Inspector, World, Assets, Animate, Python, Gameplay, 2D, AI, Audio, Events.\n");
+    printf("  Right panel tabs: Inspector, World, Assets, Animate, Python.\n");
 }
 
 int main(int argc, char **argv)
@@ -9706,6 +7808,9 @@ int main(int argc, char **argv)
     int capture_height = 900;
     int frames = 3;
     bool hidden = false;
+    int start_tab = -1;
+    static const char *const kStartTabNames[5] = {
+        "inspector", "world", "assets", "animate", "python"};
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--open") == 0 && i + 1 < argc) {
@@ -9724,6 +7829,20 @@ int main(int argc, char **argv)
                 frames = 1;
         } else if (strcmp(argv[i], "--hidden") == 0) {
             hidden = true;
+        } else if (strcmp(argv[i], "--tab") == 0 && i + 1 < argc) {
+            const char *value = argv[++i];
+            start_tab = -1;
+            if (value[0] >= '0' && value[0] <= '9') {
+                start_tab = atoi(value);
+            } else {
+                for (int t = 0; t < 5; ++t)
+                    if (contains_ci(kStartTabNames[t], value) && strlen(kStartTabNames[t]) == strlen(value))
+                        start_tab = t;
+            }
+            if (start_tab < 0 || start_tab > 4) {
+                CE_ERROR("editor: invalid --tab (expected 0..4 or a tab name)");
+                return 2;
+            }
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             print_usage(argv[0]);
             return 0;
@@ -9737,7 +7856,9 @@ int main(int argc, char **argv)
     bool capture_mode = capture_path != NULL;
     ce_app_config config;
     memset(&config, 0, sizeof(config));
-    config.title = "Cardboard Workshop - Cardboard Engine 1.0.0 RC5";
+    char title[96];
+    snprintf(title, sizeof(title), "Cardboard Workshop - Cardboard Engine %s", CE_VERSION_STRING);
+    config.title = title;
     config.width = capture_mode ? capture_width : 1600;
     config.height = capture_mode ? capture_height : 900;
     config.vsync = !capture_mode;
@@ -9794,7 +7915,10 @@ int main(int argc, char **argv)
         return 1;
     }
     ed.name_buf_entity = CE_ENTITY_INVALID;
-    init_rc5_panels(&ed);
+    if (start_tab >= 0) {
+        ed.right_tab = start_tab;
+        ed.right_tab_request = start_tab;
+    }
     if (open_at_start != NULL) {
         /* A failed --open is reported but the starter scene stays usable. */
         if (ce_workshop_load(ed.workshop, open_at_start)) {
@@ -9852,25 +7976,6 @@ int main(int argc, char **argv)
         if (ed.sim_state == SIM_STOPPED && ed.particles != NULL)
             ce_particles_update(ed.particles, dt);
 
-        /* RC5 subsystem stepping: physics2d, sprite playback, event queue, steering. */
-        if (ed.physics2d_running && ed.physics2d != NULL)
-            ce_physics2d_step(ed.physics2d, dt);
-        if (ed.sprite_player != NULL)
-            ce_sprite_player_update(ed.sprite_player, dt, rc5_sprite_event_cb, &ed);
-        if (ed.eventbus != NULL)
-            ce_eventbus_flush(ed.eventbus);
-        if (ed.sim_state == SIM_PLAYING && ed.steering != NULL) {
-            for (size_t i = 0; i < ed.steer_agents.size(); ++i) {
-                int agent = ed.steer_agents[i];
-                if (!ce_steering_agent_exists(ed.steering, agent))
-                    continue;
-                ce_v2 desired = ce_steering_arrive(ed.steering, agent, ed.steer_target);
-                ce_v2 vel = ce_steering_agent_velocity(ed.steering, agent);
-                ce_v2 force = ce_v2_make(desired.x - vel.x, desired.y - vel.y);
-                ce_steering_apply(ed.steering, agent, force, dt);
-            }
-        }
-
         apply_env(&ed);
         orbit_to_camera(&ed, (float)width / (float)height, &ed.camera);
         ImGui_ImplOpenGL3_NewFrame();
@@ -9902,7 +8007,6 @@ int main(int argc, char **argv)
     }
 
     ce_framebuffer_destroy(capture_target);
-    shutdown_rc5_panels(&ed);
     if (ed.script != NULL)
         ce_pyscript_destroy(ed.script);
     ce_log_set_callback(NULL, NULL);

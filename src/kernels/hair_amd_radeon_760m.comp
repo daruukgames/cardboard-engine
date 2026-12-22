@@ -1,0 +1,14 @@
+#version 430 core
+/* Specialized hair strand kernel: 3 lock-field octave(s), 8x8 workgroup. */
+#define HAIR_LOCK_OCTAVES 3
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "hair_common.glsl"
+
+void main() {
+    uint group_size = gl_WorkGroupSize.x * gl_WorkGroupSize.y * gl_WorkGroupSize.z;
+    uint local_id = gl_WorkGroupID.x * group_size + gl_LocalInvocationIndex;
+    if (local_id >= uint(u_strand_count))
+        return;
+    hair_generate_strand(u_strand_offset + int(local_id));
+}

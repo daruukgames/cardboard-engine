@@ -1,0 +1,165 @@
+#version 430 core
+/* Portable chunk greedy mesher. One dispatch launches 16*3*2 = 96 workgroups:
+ * group = slice * 6 + direction * 3 + axis. Each 16x16 workgroup examines one
+ * slice of the 16x16x16 chunk, masks exposed faces (solid cell with an air
+ * neighbour in the face direction), then thread 0 greedily merges equal block
+ * ids within that 16x16 slice and atomically appends quads to the output
+ * buffers. Neighbour blocks come from a padded 18x18x18 R16UI texture so chunk
+ * borders cull seamlessly. The output vertices are eight tightly packed
+ * floats per ce_vertex (position vec3, normal vec3, uv vec2). */
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, binding = 0) writeonly buffer VertexBuffer {
+    float vertex_data[];
+};
+layout(std430, binding = 1) writeonly buffer IndexBuffer {
+    uint index_data[];
+};
+layout(std430, binding = 2) buffer CounterBuffer {
+    uint quad_count;
+};
+
+layout(location = 0) uniform usampler1D u_blocks;
+layout(location = 1) uniform uint u_max_quads;
+layout(location = 2) uniform float u_voxel_size;
+
+shared uint slice_mask[256];
+
+ivec3 map_cell(int axis, int dpos, int uval, int vval)
+{
+    int u = (axis + 1) % 3;
+    int v = (axis + 2) % 3;
+    ivec3 p;
+    p[axis] = dpos;
+    p[u] = uval;
+    p[v] = vval;
+    return p;
+}
+
+uint fetch_block(ivec3 p)
+{
+    int index = (p.x + 1) + 18 * ((p.y + 1) + 18 * (p.z + 1));
+    return texelFetch(u_blocks, index, 0).r;
+}
+
+void write_vertex(uint vertex_slot, ivec3 p, int axis, int sign, vec2 uv)
+{
+    vec3 position = vec3(p) * u_voxel_size;
+    vec3 normal = vec3(0.0);
+    normal[axis] = float(sign);
+    uint offset = vertex_slot * 8u;
+    vertex_data[offset + 0u] = position.x;
+    vertex_data[offset + 1u] = position.y;
+    vertex_data[offset + 2u] = position.z;
+    vertex_data[offset + 3u] = normal.x;
+    vertex_data[offset + 4u] = normal.y;
+    vertex_data[offset + 5u] = normal.z;
+    vertex_data[offset + 6u] = uv.x;
+    vertex_data[offset + 7u] = uv.y;
+}
+
+void main()
+{
+    uint task = gl_WorkGroupID.x;
+    int axis = int(task % 3u);
+    int sign = ((task / 3u) % 2u) == 0u ? 1 : -1;
+    int slice = int(task / 6u);
+
+    int local_x = int(gl_LocalInvocationID.x);
+    int local_y = int(gl_LocalInvocationID.y);
+    ivec3 cell = map_cell(axis, slice, local_x, local_y);
+    ivec3 neighbour = cell;
+    neighbour[axis] += sign;
+
+    uint block = fetch_block(cell);
+    uint next = fetch_block(neighbour);
+    bool exposed = block != 0u && next == 0u;
+    uint slot = uint(local_y * 16 + local_x);
+    slice_mask[slot] = exposed ? block : 0u;
+    barrier();
+
+    if (gl_LocalInvocationID.x != 0u || gl_LocalInvocationID.y != 0u)
+        return;
+
+    int plane = slice + (sign > 0 ? 1 : 0);
+
+    for (int b = 0; b < 16; ++b) {
+        for (int a = 0; a < 16; ++a) {
+            uint id = slice_mask[b * 16 + a];
+            if (id == 0u)
+                continue;
+
+            int width = 1;
+            while (a + width < 16 && slice_mask[b * 16 + a + width] == id)
+                ++width;
+
+            int height = 1;
+            while (b + height < 16) {
+                bool row_matches = true;
+                for (int i = 0; i < width; ++i) {
+                    if (slice_mask[(b + height) * 16 + a + i] != id) {
+                        row_matches = false;
+                        break;
+                    }
+                }
+                if (!row_matches)
+                    break;
+                ++height;
+            }
+
+            for (int yy = 0; yy < height; ++yy) {
+                for (int xx = 0; xx < width; ++xx)
+                    slice_mask[(b + yy) * 16 + a + xx] = 0u;
+            }
+
+            uint quad = atomicAdd(quad_count, 1u);
+            if (quad >= u_max_quads)
+                continue;
+
+            ivec3 p0;
+            ivec3 p1;
+            ivec3 p2;
+            ivec3 p3;
+            vec2 uv0;
+            vec2 uv1;
+            vec2 uv2;
+            vec2 uv3;
+            float fw = float(width);
+            float fh = float(height);
+            if (sign > 0) {
+                p0 = map_cell(axis, plane, a, b);
+                p1 = map_cell(axis, plane, a + width, b);
+                p2 = map_cell(axis, plane, a + width, b + height);
+                p3 = map_cell(axis, plane, a, b + height);
+                uv0 = vec2(0.0, 0.0);
+                uv1 = vec2(fw, 0.0);
+                uv2 = vec2(fw, fh);
+                uv3 = vec2(0.0, fh);
+            } else {
+                p0 = map_cell(axis, plane, a, b);
+                p1 = map_cell(axis, plane, a, b + height);
+                p2 = map_cell(axis, plane, a + width, b + height);
+                p3 = map_cell(axis, plane, a + width, b);
+                uv0 = vec2(0.0, 0.0);
+                uv1 = vec2(0.0, fh);
+                uv2 = vec2(fw, fh);
+                uv3 = vec2(fw, 0.0);
+            }
+
+            uint vertex_slot = quad * 4u;
+            write_vertex(vertex_slot + 0u, p0, axis, sign, uv0);
+            write_vertex(vertex_slot + 1u, p1, axis, sign, uv1);
+            write_vertex(vertex_slot + 2u, p2, axis, sign, uv2);
+            write_vertex(vertex_slot + 3u, p3, axis, sign, uv3);
+
+            uint index_slot = quad * 6u;
+            uint base = vertex_slot;
+            index_data[index_slot + 0u] = base + 0u;
+            index_data[index_slot + 1u] = base + 1u;
+            index_data[index_slot + 2u] = base + 2u;
+            index_data[index_slot + 3u] = base + 0u;
+            index_data[index_slot + 4u] = base + 2u;
+            index_data[index_slot + 5u] = base + 3u;
+        }
+    }
+}

@@ -34,8 +34,14 @@ typedef struct ce_phys_body {
     bool use_gravity;
     bool grounded;
     bool is_trigger;
+    uint32_t layer;
+    uint32_t mask;
     ce_v3 convex[CE_PHYSICS_MAX_CONVEX_POINTS];
     int convex_count;
+    ce_v3 *mesh_vertices;
+    int *mesh_indices;
+    int mesh_vertex_count;
+    int mesh_index_count;
     ce_entity entity;
 } ce_phys_body;
 
@@ -104,6 +110,8 @@ struct ce_character_controller {
     float slope_limit_degrees;
     float jump_speed;
     float gravity;
+    uint32_t layer;
+    uint32_t mask;
     bool grounded;
 };
 
@@ -124,6 +132,8 @@ ce_physics_body_desc ce_physics_body_desc_default(void)
     desc.entity = CE_ENTITY_INVALID;
     desc.convex_point_count = 0;
     desc.is_trigger = false;
+    desc.layer = 1u;
+    desc.mask = 0xFFFFFFFFu;
     return desc;
 }
 
@@ -145,8 +155,24 @@ ce_physics *ce_physics_create(void)
     return world;
 }
 
+static void phys_body_free_mesh(ce_phys_body *body)
+{
+    if (body == NULL)
+        return;
+    free(body->mesh_vertices);
+    free(body->mesh_indices);
+    body->mesh_vertices = NULL;
+    body->mesh_indices = NULL;
+    body->mesh_vertex_count = 0;
+    body->mesh_index_count = 0;
+}
+
 void ce_physics_destroy(ce_physics *world)
 {
+    if (world == NULL)
+        return;
+    for (int i = 0; i < CE_PHYSICS_MAX_BODIES; ++i)
+        phys_body_free_mesh(&world->bodies[i]);
     free(world);
 }
 
@@ -177,7 +203,8 @@ int ce_physics_add_body(ce_physics *world, const ce_physics_body_desc *desc)
     if (world == NULL || desc == NULL)
         return -1;
     if (desc->shape != CE_BODY_SPHERE && desc->shape != CE_BODY_BOX &&
-        desc->shape != CE_BODY_CAPSULE && desc->shape != CE_BODY_CONVEX)
+        desc->shape != CE_BODY_CAPSULE && desc->shape != CE_BODY_CONVEX &&
+        desc->shape != CE_BODY_MESH)
         return -1;
     if (!isfinite(desc->position.x) || !isfinite(desc->position.y) ||
         !isfinite(desc->position.z) || !isfinite(desc->velocity.x) ||
@@ -197,6 +224,29 @@ int ce_physics_add_body(ce_physics *world, const ce_physics_body_desc *desc)
             !isfinite(desc->convex_points[i].z))
             return -1;
     }
+    if (desc->shape == CE_BODY_MESH) {
+        if (desc->mass > 0.0f || desc->is_trigger)
+            return -1;
+        if (desc->mesh_vertices == NULL || desc->mesh_indices == NULL)
+            return -1;
+        if (desc->mesh_vertex_count < 3 ||
+            desc->mesh_vertex_count > CE_PHYSICS_MAX_MESH_VERTICES ||
+            desc->mesh_index_count < 3 ||
+            desc->mesh_index_count > CE_PHYSICS_MAX_MESH_INDICES ||
+            (desc->mesh_index_count % 3) != 0)
+            return -1;
+        for (int i = 0; i < desc->mesh_vertex_count; ++i) {
+            if (!isfinite(desc->mesh_vertices[i].x) ||
+                !isfinite(desc->mesh_vertices[i].y) ||
+                !isfinite(desc->mesh_vertices[i].z))
+                return -1;
+        }
+        for (int i = 0; i < desc->mesh_index_count; ++i) {
+            if (desc->mesh_indices[i] < 0 ||
+                desc->mesh_indices[i] >= desc->mesh_vertex_count)
+                return -1;
+        }
+    }
 
     int slot = -1;
     for (int i = 0; i < CE_PHYSICS_MAX_BODIES; ++i) {
@@ -210,7 +260,25 @@ int ce_physics_add_body(ce_physics *world, const ce_physics_body_desc *desc)
         return -1;
     }
 
+    ce_v3 *mesh_vertices = NULL;
+    int *mesh_indices = NULL;
+    if (desc->shape == CE_BODY_MESH) {
+        mesh_vertices = (ce_v3 *)malloc(sizeof(ce_v3) * (size_t)desc->mesh_vertex_count);
+        if (mesh_vertices == NULL)
+            return -1;
+        mesh_indices = (int *)malloc(sizeof(int) * (size_t)desc->mesh_index_count);
+        if (mesh_indices == NULL) {
+            free(mesh_vertices);
+            return -1;
+        }
+        memcpy(mesh_vertices, desc->mesh_vertices,
+               sizeof(ce_v3) * (size_t)desc->mesh_vertex_count);
+        memcpy(mesh_indices, desc->mesh_indices,
+               sizeof(int) * (size_t)desc->mesh_index_count);
+    }
+
     ce_phys_body *body = &world->bodies[slot];
+    phys_body_free_mesh(body);
     memset(body, 0, sizeof(*body));
     body->alive = true;
     body->handle = world->next_handle++;
@@ -228,9 +296,15 @@ int ce_physics_add_body(ce_physics *world, const ce_physics_body_desc *desc)
     body->damping = ce_maxf(desc->linear_damping, 0.0f);
     body->use_gravity = desc->use_gravity;
     body->is_trigger = desc->is_trigger;
+    body->layer = desc->layer;
+    body->mask = desc->mask;
     body->convex_count = desc->convex_point_count;
     for (int i = 0; i < desc->convex_point_count; ++i)
         body->convex[i] = desc->convex_points[i];
+    body->mesh_vertices = mesh_vertices;
+    body->mesh_indices = mesh_indices;
+    body->mesh_vertex_count = desc->shape == CE_BODY_MESH ? desc->mesh_vertex_count : 0;
+    body->mesh_index_count = desc->shape == CE_BODY_MESH ? desc->mesh_index_count : 0;
     body->entity = desc->entity;
     if ((desc->shape == CE_BODY_SPHERE || desc->shape == CE_BODY_CAPSULE) &&
         body->radius <= 0.0f)
@@ -247,6 +321,13 @@ int ce_physics_add_body(ce_physics *world, const ce_physics_body_desc *desc)
         body->inv_mass = 0.0f;
         body->use_gravity = false;
     }
+    if (desc->shape == CE_BODY_MESH) {
+        body->mass = 0.0f;
+        body->inv_mass = 0.0f;
+        body->use_gravity = false;
+        body->is_trigger = false;
+        body->velocity = ce_v3_make(0.0f, 0.0f, 0.0f);
+    }
     return body->handle;
 }
 
@@ -255,6 +336,7 @@ bool ce_physics_remove_body(ce_physics *world, int body)
     ce_phys_body *target = body_by_handle(world, body);
     if (target == NULL)
         return false;
+    phys_body_free_mesh(target);
     target->alive = false;
     return true;
 }
@@ -316,6 +398,29 @@ bool ce_physics_body_grounded(const ce_physics *world, int body)
 {
     const ce_phys_body *target = const_body_by_handle(world, body);
     return target != NULL && target->grounded;
+}
+
+bool ce_physics_set_body_filter(ce_physics *world, int body, uint32_t layer, uint32_t mask)
+{
+    ce_phys_body *target = body_by_handle(world, body);
+    if (target == NULL)
+        return false;
+    target->layer = layer;
+    target->mask = mask;
+    return true;
+}
+
+bool ce_physics_body_filter(const ce_physics *world, int body, uint32_t *layer,
+                            uint32_t *mask)
+{
+    const ce_phys_body *target = const_body_by_handle(world, body);
+    if (target == NULL)
+        return false;
+    if (layer != NULL)
+        *layer = target->layer;
+    if (mask != NULL)
+        *mask = target->mask;
+    return true;
 }
 
 bool ce_physics_set_body_entity(ce_physics *world, int body, ce_entity entity)
@@ -466,6 +571,11 @@ int ce_physics_joint_count(const ce_physics *world)
             ++count;
     }
     return count;
+}
+
+static bool bodies_collide(const ce_phys_body *a, const ce_phys_body *b)
+{
+    return (a->layer & b->mask) != 0 && (b->layer & a->mask) != 0;
 }
 
 static bool joints_connected(const ce_physics *world, int handle_a, int handle_b)
@@ -1323,10 +1433,22 @@ static bool collide_convex_pair(const ce_phys_body *a, const ce_phys_body *b,
 }
 
 static bool collide_ground(const ce_phys_body *body, float ground_y, ce_phys_contact *out);
+static bool collide_body_mesh(const ce_phys_body *body, const ce_phys_body *mesh,
+                              ce_phys_contact *out);
 
 static bool collide_pair(const ce_phys_body *a, const ce_phys_body *b,
                          ce_phys_contact *out)
 {
+    if (a->shape == CE_BODY_MESH || b->shape == CE_BODY_MESH) {
+        if (a->shape == CE_BODY_MESH && b->shape == CE_BODY_MESH)
+            return false;
+        if (b->shape == CE_BODY_MESH)
+            return collide_body_mesh(a, b, out);
+        if (!collide_body_mesh(b, a, out))
+            return false;
+        out->normal = ce_v3_neg(out->normal);
+        return true;
+    }
     if (a->shape == CE_BODY_CONVEX || b->shape == CE_BODY_CONVEX)
         return collide_convex_pair(a, b, out);
     if (a->shape == CE_BODY_CAPSULE && b->shape == CE_BODY_CAPSULE)
@@ -1359,6 +1481,222 @@ static bool collide_pair(const ce_phys_body *a, const ce_phys_body *b,
         return true;
     }
     return false;
+}
+
+/* --- triangle mesh collisions -------------------------------------------- */
+
+static ce_v3 closest_point_on_triangle(ce_v3 p, ce_v3 a, ce_v3 b, ce_v3 c)
+{
+    ce_v3 ab = ce_v3_sub(b, a);
+    ce_v3 ac = ce_v3_sub(c, a);
+    ce_v3 ap = ce_v3_sub(p, a);
+    float d1 = ce_v3_dot(ab, ap);
+    float d2 = ce_v3_dot(ac, ap);
+    if (d1 <= 0.0f && d2 <= 0.0f)
+        return a;
+
+    ce_v3 bp = ce_v3_sub(p, b);
+    float d3 = ce_v3_dot(ab, bp);
+    float d4 = ce_v3_dot(ac, bp);
+    if (d3 >= 0.0f && d4 <= d3)
+        return b;
+
+    float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
+        float v = d1 / (d1 - d3);
+        return ce_v3_add(a, ce_v3_scale(ab, v));
+    }
+
+    ce_v3 cp = ce_v3_sub(p, c);
+    float d5 = ce_v3_dot(ab, cp);
+    float d6 = ce_v3_dot(ac, cp);
+    if (d6 >= 0.0f && d5 <= d6)
+        return c;
+
+    float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
+        float w = d2 / (d2 - d6);
+        return ce_v3_add(a, ce_v3_scale(ac, w));
+    }
+
+    float va = d3 * d6 - d5 * d4;
+    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
+        float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return ce_v3_add(b, ce_v3_scale(ce_v3_sub(c, b), w));
+    }
+
+    float denom = va + vb + vc;
+    if (fabsf(denom) <= 1e-12f)
+        return a;
+    float v = vb / denom;
+    float w = vc / denom;
+    return ce_v3_add(a, ce_v3_add(ce_v3_scale(ab, v), ce_v3_scale(ac, w)));
+}
+
+static bool mesh_triangle_normal(ce_v3 v0, ce_v3 v1, ce_v3 v2, ce_v3 *normal_out)
+{
+    ce_v3 n = ce_v3_cross(ce_v3_sub(v1, v0), ce_v3_sub(v2, v0));
+    float length = ce_v3_length(n);
+    if (length <= 1e-10f)
+        return false;
+    *normal_out = ce_v3_scale(n, 1.0f / length);
+    return true;
+}
+
+static ce_v3 mesh_outward_normal(ce_v3 v0, ce_v3 v1, ce_v3 v2, ce_v3 tri_normal,
+                                 ce_v3 reference, ce_v3 velocity)
+{
+    ce_v3 centroid = ce_v3_scale(ce_v3_add(ce_v3_add(v0, v1), v2), 1.0f / 3.0f);
+    float side = ce_v3_dot(tri_normal, ce_v3_sub(reference, centroid));
+    if (side > 1e-6f)
+        return tri_normal;
+    if (side < -1e-6f)
+        return ce_v3_neg(tri_normal);
+    float speed = ce_v3_length(velocity);
+    if (speed > 1e-6f) {
+        ce_v3 outward = ce_v3_scale(velocity, -1.0f / speed);
+        if (ce_v3_dot(outward, tri_normal) < 0.0f)
+            return ce_v3_neg(tri_normal);
+    }
+    return tri_normal;
+}
+
+static bool mesh_sphere_triangle_contact(const ce_phys_body *sphere, ce_v3 v0, ce_v3 v1,
+                                         ce_v3 v2, ce_v3 tri_normal, ce_phys_contact *out)
+{
+    ce_v3 q = closest_point_on_triangle(sphere->position, v0, v1, v2);
+    ce_v3 delta = ce_v3_sub(sphere->position, q);
+    float dist_sq = ce_v3_length_sq(delta);
+    if (dist_sq >= sphere->radius * sphere->radius)
+        return false;
+    float dist = sqrtf(dist_sq);
+    ce_v3 outward;
+    if (dist > 1e-6f)
+        outward = ce_v3_scale(delta, 1.0f / dist);
+    else
+        outward = mesh_outward_normal(v0, v1, v2, tri_normal, sphere->position,
+                                      sphere->velocity);
+    out->normal = ce_v3_neg(outward);
+    out->depth = sphere->radius - dist;
+    out->point = q;
+    return true;
+}
+
+static bool mesh_capsule_triangle_contact(const ce_phys_body *capsule, ce_v3 v0, ce_v3 v1,
+                                          ce_v3 v2, ce_v3 tri_normal, ce_phys_contact *out)
+{
+    ce_v3 top, bottom;
+    capsule_segment(capsule, &top, &bottom);
+    float best_sq = FLT_MAX;
+    ce_v3 best_seg = top;
+    ce_v3 best_tri = v0;
+
+    ce_v3 q = closest_point_on_triangle(top, v0, v1, v2);
+    float d = ce_v3_length_sq(ce_v3_sub(top, q));
+    if (d < best_sq) {
+        best_sq = d;
+        best_seg = top;
+        best_tri = q;
+    }
+    q = closest_point_on_triangle(bottom, v0, v1, v2);
+    d = ce_v3_length_sq(ce_v3_sub(bottom, q));
+    if (d < best_sq) {
+        best_sq = d;
+        best_seg = bottom;
+        best_tri = q;
+    }
+    ce_v3 verts[3] = {v0, v1, v2};
+    for (int i = 0; i < 3; ++i) {
+        ce_v3 s = closest_on_segment(verts[i], bottom, top);
+        d = ce_v3_length_sq(ce_v3_sub(s, verts[i]));
+        if (d < best_sq) {
+            best_sq = d;
+            best_seg = s;
+            best_tri = verts[i];
+        }
+    }
+    for (int i = 0; i < 3; ++i) {
+        ce_v3 ea = verts[i];
+        ce_v3 eb = verts[(i + 1) % 3];
+        ce_v3 e_pt, s_pt;
+        closest_segment_points(ea, eb, bottom, top, &e_pt, &s_pt);
+        d = ce_v3_length_sq(ce_v3_sub(e_pt, s_pt));
+        if (d < best_sq) {
+            best_sq = d;
+            best_seg = s_pt;
+            best_tri = e_pt;
+        }
+    }
+    if (best_sq >= capsule->radius * capsule->radius)
+        return false;
+    float dist = sqrtf(best_sq);
+    ce_v3 delta = ce_v3_sub(best_tri, best_seg);
+    if (dist > 1e-6f) {
+        out->normal = ce_v3_scale(delta, 1.0f / dist);
+    } else {
+        ce_v3 outward = mesh_outward_normal(v0, v1, v2, tri_normal, capsule->position,
+                                            capsule->velocity);
+        out->normal = ce_v3_neg(outward);
+    }
+    out->depth = capsule->radius - dist;
+    out->point = best_tri;
+    return true;
+}
+
+static bool mesh_convex_triangle_contact(const ce_phys_body *body, ce_v3 v0, ce_v3 v1,
+                                         ce_v3 v2, ce_phys_contact *out)
+{
+    ce_phys_body triangle;
+    memset(&triangle, 0, sizeof(triangle));
+    triangle.alive = true;
+    triangle.shape = CE_BODY_CONVEX;
+    triangle.position = ce_v3_scale(ce_v3_add(ce_v3_add(v0, v1), v2), 1.0f / 3.0f);
+    triangle.convex[0] = ce_v3_sub(v0, triangle.position);
+    triangle.convex[1] = ce_v3_sub(v1, triangle.position);
+    triangle.convex[2] = ce_v3_sub(v2, triangle.position);
+    triangle.convex_count = 3;
+    return collide_convex_pair(body, &triangle, out);
+}
+
+static bool collide_body_mesh(const ce_phys_body *body, const ce_phys_body *mesh,
+                              ce_phys_contact *out)
+{
+    if (body == NULL || mesh == NULL || mesh->shape != CE_BODY_MESH ||
+        mesh->mesh_vertices == NULL || mesh->mesh_indices == NULL)
+        return false;
+    bool found = false;
+    ce_phys_contact best;
+    memset(&best, 0, sizeof(best));
+    for (int t = 0; t + 2 < mesh->mesh_index_count; t += 3) {
+        int i0 = mesh->mesh_indices[t];
+        int i1 = mesh->mesh_indices[t + 1];
+        int i2 = mesh->mesh_indices[t + 2];
+        if (i0 < 0 || i0 >= mesh->mesh_vertex_count || i1 < 0 ||
+            i1 >= mesh->mesh_vertex_count || i2 < 0 || i2 >= mesh->mesh_vertex_count)
+            continue;
+        ce_v3 v0 = ce_v3_add(mesh->position, mesh->mesh_vertices[i0]);
+        ce_v3 v1 = ce_v3_add(mesh->position, mesh->mesh_vertices[i1]);
+        ce_v3 v2 = ce_v3_add(mesh->position, mesh->mesh_vertices[i2]);
+        ce_v3 tri_normal;
+        if (!mesh_triangle_normal(v0, v1, v2, &tri_normal))
+            continue;
+        ce_phys_contact contact;
+        memset(&contact, 0, sizeof(contact));
+        bool hit = false;
+        if (body->shape == CE_BODY_SPHERE)
+            hit = mesh_sphere_triangle_contact(body, v0, v1, v2, tri_normal, &contact);
+        else if (body->shape == CE_BODY_CAPSULE)
+            hit = mesh_capsule_triangle_contact(body, v0, v1, v2, tri_normal, &contact);
+        else if (body->shape == CE_BODY_BOX || body->shape == CE_BODY_CONVEX)
+            hit = mesh_convex_triangle_contact(body, v0, v1, v2, &contact);
+        if (hit && (!found || contact.depth > best.depth)) {
+            found = true;
+            best = contact;
+        }
+    }
+    if (found)
+        *out = best;
+    return found;
 }
 
 static bool collide_ground(const ce_phys_body *body, float ground_y, ce_phys_contact *out)
@@ -1409,6 +1747,8 @@ static void detect_contacts(ce_physics *world)
         for (int j = i + 1; j < CE_PHYSICS_MAX_BODIES; ++j) {
             ce_phys_body *b = &world->bodies[j];
             if (!b->alive || a->is_trigger || b->is_trigger)
+                continue;
+            if (!bodies_collide(a, b))
                 continue;
             if (joints_connected(world, a->handle, b->handle))
                 continue;
@@ -1532,6 +1872,8 @@ static void process_triggers(ce_physics *world)
             ce_phys_body *b = &world->bodies[j];
             if (!b->alive || a->is_trigger == b->is_trigger)
                 continue;
+            if (!bodies_collide(a, b))
+                continue;
             ce_phys_body *trigger = a->is_trigger ? a : b;
             ce_phys_body *other = a->is_trigger ? b : a;
             ce_phys_contact contact;
@@ -1643,7 +1985,7 @@ bool ce__physics_capture(const ce_physics *world, ce__physics_snapshot *out)
     out->next_handle = world->next_handle;
     for (int i = 0; i < CE_PHYSICS_MAX_BODIES; ++i) {
         const ce_phys_body *body = &world->bodies[i];
-        if (!body->alive)
+        if (!body->alive || body->shape == CE_BODY_MESH)
             continue;
         ce__physics_body_snapshot *snapshot = &out->bodies[out->body_count++];
         snapshot->handle = body->handle;
@@ -1660,6 +2002,8 @@ bool ce__physics_capture(const ce_physics *world, ce__physics_snapshot *out)
         snapshot->use_gravity = body->use_gravity;
         snapshot->grounded = body->grounded;
         snapshot->is_trigger = body->is_trigger;
+        snapshot->layer = body->layer;
+        snapshot->mask = body->mask;
         snapshot->convex_count = body->convex_count;
         for (int p = 0; p < body->convex_count; ++p)
             snapshot->convex_points[p] = body->convex[p];
@@ -1732,6 +2076,8 @@ bool ce__physics_restore(ce_physics *world, const ce__physics_snapshot *snapshot
     ce_physics_contact_fn contact_fn = world->contact_fn;
     void *contact_user = world->contact_user;
 
+    for (int i = 0; i < CE_PHYSICS_MAX_BODIES; ++i)
+        phys_body_free_mesh(&world->bodies[i]);
     memset(world->bodies, 0, sizeof(world->bodies));
     for (int i = 0; i < snapshot->body_count; ++i) {
         const ce__physics_body_snapshot *source = &snapshot->bodies[i];
@@ -1752,6 +2098,8 @@ bool ce__physics_restore(ce_physics *world, const ce__physics_snapshot *snapshot
         body->use_gravity = source->use_gravity;
         body->grounded = source->grounded;
         body->is_trigger = source->is_trigger;
+        body->layer = source->layer;
+        body->mask = source->mask;
         body->convex_count = source->convex_count;
         for (int p = 0; p < source->convex_count; ++p)
             body->convex[p] = source->convex_points[p];
@@ -1809,6 +2157,8 @@ ce_character_controller_desc ce_character_controller_desc_default(void)
     desc.slope_limit_degrees = 45.0f;
     desc.jump_speed = 5.0f;
     desc.gravity = 18.0f;
+    desc.layer = 1u;
+    desc.mask = 0xFFFFFFFFu;
     return desc;
 }
 
@@ -1840,6 +2190,8 @@ ce_character_controller *ce_character_controller_create(ce_physics *world,
     controller->slope_limit_degrees = desc->slope_limit_degrees;
     controller->jump_speed = desc->jump_speed;
     controller->gravity = desc->gravity;
+    controller->layer = desc->layer;
+    controller->mask = desc->mask;
     return controller;
 }
 
@@ -1855,10 +2207,11 @@ static bool character_resolve(ce_character_controller *controller, bool *grounde
     bool grounded = false;
     bool steep = false;
     bool any = false;
+    bool hits_ground = controller->layer != 0u && (controller->mask & 1u) != 0u;
     float cos_limit = cosf(controller->slope_limit_degrees * CE_DEG_TO_RAD);
     for (int pass = 0; pass < 4; ++pass) {
         bool changed = false;
-        if (world->ground_enabled) {
+        if (world->ground_enabled && hits_ground) {
             float bottom = controller->position.y - controller->half_segment -
                            controller->radius;
             if (bottom < world->ground_y) {
@@ -1881,9 +2234,11 @@ static bool character_resolve(ce_character_controller *controller, bool *grounde
         character.position = controller->position;
         character.radius = controller->radius;
         character.half.y = controller->half_segment;
+        character.layer = controller->layer;
+        character.mask = controller->mask;
         for (int i = 0; i < CE_PHYSICS_MAX_BODIES; ++i) {
             ce_phys_body *other = &world->bodies[i];
-            if (!other->alive || other->is_trigger)
+            if (!other->alive || other->is_trigger || !bodies_collide(&character, other))
                 continue;
             ce_phys_contact contact;
             memset(&contact, 0, sizeof(contact));
@@ -1918,9 +2273,11 @@ static bool character_resolve(ce_character_controller *controller, bool *grounde
         probe.position.y -= 4e-3f;
         probe.radius = controller->radius;
         probe.half.y = controller->half_segment;
+        probe.layer = controller->layer;
+        probe.mask = controller->mask;
         for (int i = 0; i < CE_PHYSICS_MAX_BODIES; ++i) {
             ce_phys_body *other = &world->bodies[i];
-            if (!other->alive || other->is_trigger)
+            if (!other->alive || other->is_trigger || !bodies_collide(&probe, other))
                 continue;
             ce_phys_contact contact;
             memset(&contact, 0, sizeof(contact));
@@ -2009,6 +2366,8 @@ bool ce_character_controller_update(ce_character_controller *controller,
         }
     }
     (void)steep;
+    if (grounded && !jump && controller->velocity.y > 0.0f)
+        controller->velocity.y = 0.0f;
 
     controller->position.y += controller->velocity.y * dt;
     bool final_grounded = false;
@@ -2063,4 +2422,419 @@ bool ce_character_controller_set_slope_limit(ce_character_controller *controller
         return false;
     controller->slope_limit_degrees = slope_limit_degrees;
     return true;
+}
+
+bool ce_character_controller_set_filter(ce_character_controller *controller,
+                                        uint32_t layer, uint32_t mask)
+{
+    if (controller == NULL)
+        return false;
+    controller->layer = layer;
+    controller->mask = mask;
+    return true;
+}
+
+/* --- world queries -------------------------------------------------------- */
+
+static bool physics_ray_sphere(ce_v3 origin, ce_v3 dir, ce_v3 center, float radius,
+                               float max_t, float *out_t, ce_v3 *out_normal)
+{
+    ce_v3 oc = ce_v3_sub(origin, center);
+    float c = ce_v3_dot(oc, oc) - radius * radius;
+    if (c <= 0.0f)
+        return false; /* origin starts inside or on the surface */
+    float b = ce_v3_dot(oc, dir);
+    float disc = b * b - c;
+    if (disc < 0.0f)
+        return false;
+    float t = -b - sqrtf(disc);
+    if (t <= 1e-6f || t > max_t)
+        return false;
+    *out_t = t;
+    ce_v3 hit = ce_v3_add(origin, ce_v3_scale(dir, t));
+    *out_normal = ce_v3_scale(ce_v3_sub(hit, center), 1.0f / radius);
+    return true;
+}
+
+static bool physics_ray_box(ce_v3 origin, ce_v3 dir, ce_v3 center, ce_v3 half,
+                            float max_t, float *out_t, ce_v3 *out_normal)
+{
+    float o[3] = {origin.x, origin.y, origin.z};
+    float d[3] = {dir.x, dir.y, dir.z};
+    float mn[3] = {center.x - half.x, center.y - half.y, center.z - half.z};
+    float mx[3] = {center.x + half.x, center.y + half.y, center.z + half.z};
+    float t_enter = -FLT_MAX;
+    float t_exit = FLT_MAX;
+    int enter_axis = -1;
+    float enter_sign = 0.0f;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (fabsf(d[axis]) < 1e-9f) {
+            if (o[axis] < mn[axis] || o[axis] > mx[axis])
+                return false;
+            continue;
+        }
+        float t_near = (mn[axis] - o[axis]) / d[axis];
+        float t_far = (mx[axis] - o[axis]) / d[axis];
+        float sign = -1.0f;
+        if (t_near > t_far) {
+            float tmp = t_near;
+            t_near = t_far;
+            t_far = tmp;
+            sign = 1.0f;
+        }
+        if (t_near > t_enter) {
+            t_enter = t_near;
+            enter_axis = axis;
+            enter_sign = sign;
+        }
+        if (t_far < t_exit)
+            t_exit = t_far;
+        if (t_enter > t_exit + 1e-6f)
+            return false;
+    }
+    if (enter_axis < 0 || t_enter <= 1e-6f || t_enter > max_t)
+        return false;
+    *out_t = t_enter;
+    ce_v3 normal = ce_v3_make(0, 0, 0);
+    if (enter_axis == 0)
+        normal.x = enter_sign;
+    else if (enter_axis == 1)
+        normal.y = enter_sign;
+    else
+        normal.z = enter_sign;
+    *out_normal = normal;
+    return true;
+}
+
+static bool physics_ray_capsule(ce_v3 origin, ce_v3 dir, ce_v3 center, float half_segment,
+                                float radius, float max_t, float *out_t, ce_v3 *out_normal)
+{
+    ce_v3 top = ce_v3_make(center.x, center.y + half_segment, center.z);
+    ce_v3 bottom = ce_v3_make(center.x, center.y - half_segment, center.z);
+    ce_v3 closest = closest_on_segment(origin, bottom, top);
+    ce_v3 delta = ce_v3_sub(origin, closest);
+    if (ce_v3_length_sq(delta) <= radius * radius)
+        return false; /* origin starts inside the capsule */
+    bool found = false;
+    float best_t = FLT_MAX;
+    ce_v3 best_normal = ce_v3_make(0, 0, 0);
+    float t;
+    ce_v3 normal;
+    if (physics_ray_sphere(origin, dir, top, radius, max_t, &t, &normal) && t < best_t) {
+        found = true;
+        best_t = t;
+        best_normal = normal;
+    }
+    if (physics_ray_sphere(origin, dir, bottom, radius, max_t, &t, &normal) && t < best_t) {
+        found = true;
+        best_t = t;
+        best_normal = normal;
+    }
+    float a = dir.x * dir.x + dir.z * dir.z;
+    if (a > 1e-12f) {
+        float ox = origin.x - center.x;
+        float oz = origin.z - center.z;
+        float b = 2.0f * (ox * dir.x + oz * dir.z);
+        float c = ox * ox + oz * oz - radius * radius;
+        float disc = b * b - 4.0f * a * c;
+        if (disc >= 0.0f) {
+            float sq = sqrtf(disc);
+            float roots[2] = {(-b - sq) / (2.0f * a), (-b + sq) / (2.0f * a)};
+            for (int i = 0; i < 2; ++i) {
+                float rt = roots[i];
+                if (rt <= 1e-6f || rt > max_t || rt >= best_t)
+                    continue;
+                float y = origin.y + dir.y * rt;
+                if (y < center.y - half_segment - 1e-4f ||
+                    y > center.y + half_segment + 1e-4f)
+                    continue;
+                ce_v3 hit = ce_v3_add(origin, ce_v3_scale(dir, rt));
+                ce_v3 at = closest_on_segment(hit, bottom, top);
+                ce_v3 radial = ce_v3_sub(hit, at);
+                float length = ce_v3_length(radial);
+                if (length <= 1e-8f)
+                    continue;
+                found = true;
+                best_t = rt;
+                best_normal = ce_v3_scale(radial, 1.0f / length);
+            }
+        }
+    }
+    if (!found)
+        return false;
+    *out_t = best_t;
+    *out_normal = best_normal;
+    return true;
+}
+
+static bool physics_ray_convex(ce_v3 origin, ce_v3 dir, const ce_phys_body *body,
+                               float max_t, float *out_t, ce_v3 *out_normal)
+{
+    ce_v3 points[CE_PHYSICS_MAX_CONVEX_POINTS];
+    int count = body->convex_count;
+    if (count > 0) {
+        for (int i = 0; i < count; ++i)
+            points[i] = ce_v3_add(body->position, body->convex[i]);
+    } else {
+        count = 8;
+        int index = 0;
+        for (int sx = -1; sx <= 1; sx += 2)
+            for (int sy = -1; sy <= 1; sy += 2)
+                for (int sz = -1; sz <= 1; sz += 2)
+                    points[index++] = ce_v3_make(body->position.x + sx * body->half.x,
+                                                 body->position.y + sy * body->half.y,
+                                                 body->position.z + sz * body->half.z);
+    }
+    const float eps = 1e-5f;
+    float t_enter = -FLT_MAX;
+    float t_exit = FLT_MAX;
+    ce_v3 enter_normal = ce_v3_make(0, 0, 0);
+    bool have_plane = false;
+    for (int i = 0; i < count; ++i) {
+        for (int j = i + 1; j < count; ++j) {
+            for (int k = j + 1; k < count; ++k) {
+                ce_v3 edge1 = ce_v3_sub(points[j], points[i]);
+                ce_v3 edge2 = ce_v3_sub(points[k], points[i]);
+                ce_v3 normal = ce_v3_cross(edge1, edge2);
+                float length = ce_v3_length(normal);
+                if (length < 1e-6f)
+                    continue;
+                normal = ce_v3_scale(normal, 1.0f / length);
+                float offset = ce_v3_dot(normal, points[i]);
+                int positive = 0;
+                int negative = 0;
+                for (int m = 0; m < count; ++m) {
+                    float value = ce_v3_dot(normal, points[m]) - offset;
+                    if (value > eps)
+                        ++positive;
+                    else if (value < -eps)
+                        ++negative;
+                }
+                if (positive > 0 && negative > 0)
+                    continue; /* cuts through the hull */
+                if (positive == 0 && negative == 0)
+                    continue; /* degenerate coplanar triple */
+                if (positive > 0) {
+                    normal = ce_v3_neg(normal);
+                    offset = -offset;
+                }
+                have_plane = true;
+                float denom = ce_v3_dot(normal, dir);
+                float dist = offset - ce_v3_dot(normal, origin);
+                if (fabsf(denom) < 1e-7f) {
+                    if (dist < -eps)
+                        return false;
+                    continue;
+                }
+                float t = dist / denom;
+                if (denom < 0.0f) {
+                    if (t > t_enter) {
+                        t_enter = t;
+                        enter_normal = normal;
+                    }
+                } else if (t < t_exit) {
+                    t_exit = t;
+                }
+                if (t_enter > t_exit + eps)
+                    return false;
+            }
+        }
+    }
+    if (!have_plane || t_enter <= 1e-6f || t_enter > t_exit + eps || t_enter > max_t)
+        return false;
+    *out_t = t_enter;
+    *out_normal = enter_normal;
+    return true;
+}
+
+static bool physics_ray_triangle(ce_v3 origin, ce_v3 dir, ce_v3 v0, ce_v3 v1, ce_v3 v2,
+                                 float max_t, float *out_t, ce_v3 *out_normal)
+{
+    ce_v3 e1 = ce_v3_sub(v1, v0);
+    ce_v3 e2 = ce_v3_sub(v2, v0);
+    ce_v3 pvec = ce_v3_cross(dir, e2);
+    float det = ce_v3_dot(e1, pvec);
+    if (fabsf(det) < 1e-10f)
+        return false;
+    float inv_det = 1.0f / det;
+    ce_v3 tvec = ce_v3_sub(origin, v0);
+    float u = ce_v3_dot(tvec, pvec) * inv_det;
+    if (u < -1e-6f || u > 1.0f + 1e-6f)
+        return false;
+    ce_v3 qvec = ce_v3_cross(tvec, e1);
+    float v = ce_v3_dot(dir, qvec) * inv_det;
+    if (v < -1e-6f || u + v > 1.0f + 1e-6f)
+        return false;
+    float t = ce_v3_dot(e2, qvec) * inv_det;
+    if (t <= 1e-6f || t > max_t)
+        return false;
+    ce_v3 normal;
+    if (!mesh_triangle_normal(v0, v1, v2, &normal))
+        return false;
+    if (ce_v3_dot(normal, dir) > 0.0f)
+        normal = ce_v3_neg(normal);
+    *out_t = t;
+    *out_normal = normal;
+    return true;
+}
+
+static bool physics_ray_mesh(const ce_phys_body *body, ce_v3 origin, ce_v3 dir,
+                             float max_t, float *out_t, ce_v3 *out_normal)
+{
+    if (body->mesh_vertices == NULL || body->mesh_indices == NULL)
+        return false;
+    bool found = false;
+    float best_t = max_t;
+    ce_v3 best_normal = ce_v3_make(0.0f, 1.0f, 0.0f);
+    for (int t = 0; t + 2 < body->mesh_index_count; t += 3) {
+        int i0 = body->mesh_indices[t];
+        int i1 = body->mesh_indices[t + 1];
+        int i2 = body->mesh_indices[t + 2];
+        if (i0 < 0 || i0 >= body->mesh_vertex_count || i1 < 0 ||
+            i1 >= body->mesh_vertex_count || i2 < 0 || i2 >= body->mesh_vertex_count)
+            continue;
+        ce_v3 v0 = ce_v3_add(body->position, body->mesh_vertices[i0]);
+        ce_v3 v1 = ce_v3_add(body->position, body->mesh_vertices[i1]);
+        ce_v3 v2 = ce_v3_add(body->position, body->mesh_vertices[i2]);
+        float hit_t;
+        ce_v3 hit_normal;
+        if (physics_ray_triangle(origin, dir, v0, v1, v2, best_t, &hit_t, &hit_normal) &&
+            (!found || hit_t < best_t)) {
+            found = true;
+            best_t = hit_t;
+            best_normal = hit_normal;
+        }
+    }
+    if (!found)
+        return false;
+    *out_t = best_t;
+    *out_normal = best_normal;
+    return true;
+}
+
+static bool physics_ray_body(const ce_phys_body *body, ce_v3 origin, ce_v3 dir,
+                             float max_t, float *out_t, ce_v3 *out_normal)
+{
+    if (body->shape == CE_BODY_SPHERE)
+        return physics_ray_sphere(origin, dir, body->position, body->radius, max_t, out_t,
+                                  out_normal);
+    if (body->shape == CE_BODY_BOX)
+        return physics_ray_box(origin, dir, body->position, body->half, max_t, out_t,
+                               out_normal);
+    if (body->shape == CE_BODY_CAPSULE)
+        return physics_ray_capsule(origin, dir, body->position, body->half.y, body->radius,
+                                   max_t, out_t, out_normal);
+    if (body->shape == CE_BODY_CONVEX)
+        return physics_ray_convex(origin, dir, body, max_t, out_t, out_normal);
+    if (body->shape == CE_BODY_MESH)
+        return physics_ray_mesh(body, origin, dir, max_t, out_t, out_normal);
+    return false;
+}
+
+bool ce_physics_raycast(const ce_physics *world, ce_v3 origin, ce_v3 direction,
+                        float max_distance, uint32_t layer_mask,
+                        ce_physics_ray_hit *hit_out)
+{
+    if (world == NULL || !isfinite(origin.x) || !isfinite(origin.y) ||
+        !isfinite(origin.z) || !isfinite(direction.x) || !isfinite(direction.y) ||
+        !isfinite(direction.z) || !isfinite(max_distance) || max_distance <= 0.0f)
+        return false;
+    float length = ce_v3_length(direction);
+    if (!isfinite(length) || length <= 1e-8f)
+        return false;
+    ce_v3 dir = ce_v3_scale(direction, 1.0f / length);
+    bool found = false;
+    ce_physics_ray_hit best;
+    memset(&best, 0, sizeof(best));
+    best.body = -1;
+    best.entity = CE_ENTITY_INVALID;
+    float best_t = max_distance;
+
+    for (int i = 0; i < CE_PHYSICS_MAX_BODIES; ++i) {
+        const ce_phys_body *body = &world->bodies[i];
+        if (!body->alive || body->is_trigger || (body->layer & layer_mask) == 0)
+            continue;
+        float t;
+        ce_v3 normal;
+        if (!physics_ray_body(body, origin, dir, best_t, &t, &normal))
+            continue;
+        if (!found || t < best_t) {
+            found = true;
+            best_t = t;
+            best.body = body->handle;
+            best.normal = normal;
+            best.entity = body->entity;
+        }
+    }
+
+    if (world->ground_enabled && (layer_mask & 1u) != 0 && fabsf(dir.y) > 1e-8f) {
+        float t = (world->ground_y - origin.y) / dir.y;
+        if (t > 1e-6f && t <= max_distance && (!found || t < best_t)) {
+            found = true;
+            best_t = t;
+            best.body = -1;
+            best.normal = ce_v3_make(0.0f, dir.y > 0.0f ? -1.0f : 1.0f, 0.0f);
+            best.entity = CE_ENTITY_INVALID;
+        }
+    }
+    if (!found)
+        return false;
+    best.distance = best_t;
+    best.point = ce_v3_add(origin, ce_v3_scale(dir, best_t));
+    if (hit_out != NULL)
+        *hit_out = best;
+    return true;
+}
+
+static int physics_overlap_query(const ce_physics *world, const ce_phys_body *query,
+                                 uint32_t layer_mask, int *out_bodies, int capacity)
+{
+    if (world == NULL || query == NULL)
+        return 0;
+    int total = 0;
+    for (int i = 0; i < CE_PHYSICS_MAX_BODIES; ++i) {
+        const ce_phys_body *body = &world->bodies[i];
+        if (!body->alive || body->is_trigger || (body->layer & layer_mask) == 0)
+            continue;
+        ce_phys_contact contact;
+        memset(&contact, 0, sizeof(contact));
+        if (!collide_pair(query, body, &contact))
+            continue;
+        if (out_bodies != NULL && total < capacity)
+            out_bodies[total] = body->handle;
+        ++total;
+    }
+    return total;
+}
+
+int ce_physics_overlap_sphere(const ce_physics *world, ce_v3 center, float radius,
+                              uint32_t layer_mask, int *out_bodies, int capacity)
+{
+    if (world == NULL || !isfinite(center.x) || !isfinite(center.y) ||
+        !isfinite(center.z) || !isfinite(radius) || radius <= 0.0f)
+        return 0;
+    ce_phys_body query;
+    memset(&query, 0, sizeof(query));
+    query.alive = true;
+    query.shape = CE_BODY_SPHERE;
+    query.position = center;
+    query.radius = radius;
+    return physics_overlap_query(world, &query, layer_mask, out_bodies, capacity);
+}
+
+int ce_physics_overlap_box(const ce_physics *world, ce_v3 center, ce_v3 half_extents,
+                           uint32_t layer_mask, int *out_bodies, int capacity)
+{
+    if (world == NULL || !isfinite(center.x) || !isfinite(center.y) ||
+        !isfinite(center.z) || !isfinite(half_extents.x) || !isfinite(half_extents.y) ||
+        !isfinite(half_extents.z) || half_extents.x <= 0.0f || half_extents.y <= 0.0f ||
+        half_extents.z <= 0.0f)
+        return 0;
+    ce_phys_body query;
+    memset(&query, 0, sizeof(query));
+    query.alive = true;
+    query.shape = CE_BODY_BOX;
+    query.position = center;
+    query.half = half_extents;
+    return physics_overlap_query(world, &query, layer_mask, out_bodies, capacity);
 }

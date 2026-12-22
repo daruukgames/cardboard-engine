@@ -1,9 +1,8 @@
-# AI and navigation (RC4)
+# AI and behavior (RC4)
 
-RC4 adds four portable CPU-side helpers for game AI: a typed blackboard,
-handle-indexed behavior trees, 2D steering agents and navgrid flow fields. They
-live in `include/cardboard.h`, need no OpenGL or platform backend, and are
-covered by the host unit suite.
+AI helpers cover a typed blackboard, handle-indexed behavior trees and a 3D
+waypoint navigation graph. They live in `include/cardboard.h`, need no OpenGL
+or platform backend, and are covered by the host unit suite.
 
 ## Typed blackboard
 
@@ -116,108 +115,51 @@ Each node's last status is readable with `ce_bt_node_status()` and the number
 of ticks with `ce_bt_tick_count()`. Node names are truncated to 31 bytes and
 default to the kind name.
 
-## Steering agents
+## 3D navigation graph
 
-`ce_steering` owns up to `CE_STEERING_MAX_AGENTS` (256) 2D agents. Handles
-start at 1 and are never reused after `ce_steering_remove_agent()`.
-`ce_steering_agent_desc_default()` and `ce_steering_crowd_desc_default()`
-provide starting values:
+`ce_navgraph` is a fixed-capacity weighted graph of world-space waypoints for
+3D pathfinding. It holds up to `CE_NAVGRAPH_MAX_NODES` (256) nodes and
+`CE_NAVGRAPH_MAX_EDGES` (1024) directed edges.
 
-- Agent: `max_speed` 4, `max_force` 8, `mass` 1, `radius` 0.5, `slow_radius`
-  2, `wander_radius` 1, `wander_distance` 2, `wander_seed` 0, `layer` 1,
-  `mask` `0xFFFFFFFF`.
-- Crowd: `neighbor_radius` 3, `max_neighbors` 8, `separation_weight` 1.5,
-  `alignment_weight` 0.5, `cohesion_weight` 0.3.
-
-Initial velocity is clamped to `max_speed` when the agent is added. Neighbour
-queries skip the agent itself and require layers and masks to match both ways:
-`(a.layer & b.mask) && (b.layer & a.mask)`. `ce_steering_neighbors()` returns
-the nearest matching handles, sorted by distance then handle.
-
-Every behaviour returns a steering force without mutating the agent, and
-`ce_steering_apply()` performs the integration:
-
-| Function | Result |
-| --- | --- |
-| `ce_steering_seek()` / `ce_steering_flee()` | Steers toward/away from a point at `max_speed`. |
-| `ce_steering_arrive()` | Seeks a point, scaling speed by `distance / slow_radius` inside the slow radius. |
-| `ce_steering_pursue()` / `ce_steering_evade()` | Aims at/away from `target_position + target_velocity * lead`, where `lead` is distance / `max_speed` (at least 0.25 s). |
-| `ce_steering_wander()` | Advances a deterministic per-agent RNG and angle and seeks a point on a circle ahead of the agent. |
-| `ce_steering_separation()` | Pushes away from neighbours closer than the sum of both radii, weighted by overlap. |
-| `ce_steering_alignment()` | Steers toward the neighbours' average velocity. |
-| `ce_steering_cohesion()` | Seeks the neighbours' centre of mass. |
-| `ce_steering_crowd()` | Weighted sum of separation, alignment and cohesion, clamped to `max_force`; optionally reports the neighbour count. |
-| `ce_steering_avoid_obstacles()` | Predicts travel along the current velocity for `look_ahead` seconds and steers around circles expanded by the agent radius; overlapping obstacles are avoided even at rest. |
-| `ce_steering_follow_path()` | Seeks the current waypoint, advances `*waypoint` within `tolerance`, and arrives on the last waypoint. |
-
-`ce_steering_apply()` clamps the force to `max_force`, adds
-`force / mass * dt` to velocity, clamps speed to `max_speed`, advances position
-and returns the new velocity. Non-finite forces are ignored and `dt` is clamped
-to `>= 0`.
+- Nodes are added with a position and return a handle (`>= 1`). Handles are
+  never reused for the lifetime of the graph; `ce_navgraph_remove_node()` also
+  deletes every edge attached to the node.
+- `ce_navgraph_add_edge()` stores a directed edge; adding the same `from`/`to`
+  pair again replaces its cost. `ce_navgraph_add_bidirectional_edge()` adds
+  both directions atomically (it fails without changing the graph if both
+  cannot be stored) with the same cost.
+- A non-positive or zero edge cost uses the Euclidean distance between the
+  nodes (minimum `1e-6`), and non-finite costs or positions are rejected.
+- `ce_navgraph_nearest_node()` returns the closest node to a position. Pass a
+  negative `max_distance` for an unlimited search; ties pick the lower handle,
+  and an empty graph returns `-1`.
+- `ce_navgraph_find_path()` runs A* over directed edges and writes node
+  handles from start to goal into a caller buffer (at most `capacity`
+  entries). It returns the node count, or `0` when the goal is unreachable,
+  the buffer is too small or arguments are invalid. `start == goal` returns
+  one node with cost `0`. The Euclidean heuristic is scaled by the minimum
+  edge cost/distance ratio across the graph so custom low-cost edges still
+  yield an optimal path.
 
 ```c
-ce_steering *steering = ce_steering_create();
-ce_steering_agent_desc desc = ce_steering_agent_desc_default();
-desc.position = ce_v2_make(-6.0f, 0.0f);
-desc.wander_seed = 1234u;
-int agent = ce_steering_add_agent(steering, &desc);
-
-ce_v2 seek = ce_steering_seek(steering, agent, ce_v2_make(6.0f, 0.0f));
-ce_steering_crowd_desc crowd = ce_steering_crowd_desc_default();
-int neighbors = 0;
-ce_v2 group = ce_steering_crowd(steering, agent, &crowd, &neighbors);
-ce_v2 force = ce_v2_make(seek.x + group.x, seek.y + group.y);
-ce_steering_apply(steering, agent, force, dt);
-ce_steering_destroy(steering);
+ce_navgraph *nav = ce_navgraph_create();
+int a = ce_navgraph_add_node(nav, ce_v3_make(0, 0, 0));
+int b = ce_navgraph_add_node(nav, ce_v3_make(4, 0, 0));
+int c = ce_navgraph_add_node(nav, ce_v3_make(4, 0, 4));
+ce_navgraph_add_bidirectional_edge(nav, a, b, 0.0f);
+ce_navgraph_add_bidirectional_edge(nav, b, c, 0.0f);
+int path[CE_NAVGRAPH_MAX_NODES];
+float cost = 0.0f;
+int count = ce_navgraph_find_path(nav, a, c, path, CE_NAVGRAPH_MAX_NODES, &cost);
+/* count == 3, path = {a, b, c}, cost == 8 */
+ce_navgraph_destroy(nav);
 ```
-
-## Flow fields
-
-Flow fields trade one integration pass for many cheap queries. They use the
-existing `ce_navgrid` cells, costs, diagonal setting and corner-cut rule.
-
-- `ce_navgrid_build_flow_field(grid, goal)` snaps the goal to the nearest
-  walkable cell within `CE_NAV_SNAP_RADIUS` (32 cells), like
-  `ce_navgrid_find_path()`, then runs a Dijkstra pass outward from the goal.
-  It returns `false` for an invalid grid/goal or when no walkable cell is near.
-- A grid stores one field at a time; building a new field replaces the old one.
-- Mutating walkability, costs or movement rules invalidates the field;
-  `ce_navgrid_clear()` and the `ce_navgrid_block_*()` helpers also invalidate
-  it. Check `ce_navgrid_has_flow_field()`.
-- `ce_navgrid_flow_field_cells()` reports how many cells can reach the goal.
-- `ce_navgrid_flow_cost(grid, x, y)` returns the movement cost from a cell to
-  the goal (`0` at the goal, negative for blocked, unreachable or invalid
-  cells). Costs use cell-cost units: a default cardinal step costs 1 and a
-  diagonal step costs sqrt(2); custom cell costs average across the step. They
-  are not multiplied by `cell_size`.
-- `ce_navgrid_flow_direction(grid, world, &direction)` returns `true` and a
-  unit direction toward the best neighbouring cell. At the goal it writes
-  `(0, 0)` and returns `true`. It returns `false` outside the grid, on
-  blocked/unreachable cells or when no field exists.
-
-```c
-ce_navgrid *grid = ce_navgrid_create(32, 32, 1.0f);
-ce_navgrid_set_walkable(grid, 10, 10, false);
-if (ce_navgrid_build_flow_field(grid, ce_v2_make(28.5f, 6.5f))) {
-    ce_v2 direction;
-    if (ce_navgrid_flow_direction(grid, agent_position, &direction)) {
-        /* direction points to the next cell on the way to the goal. */
-        ce_steering_apply(steering, agent,
-                          ce_v2_make(direction.x * 8.0f, direction.y * 8.0f), dt);
-    }
-}
-```
-
-Flow costs match the `g` costs used by the grid's A* search, so the two
-pathfinding modes are consistent. The field itself stores no paths, smoothing
-or agent avoidance; pair it with steering separation or local avoidance for
-crowds.
 
 ## Limits
 
-All four subsystems are runtime-only and are not serialized. The blackboard
+All three subsystems are runtime-only and are not serialized. The blackboard
 has a fixed 128 entries, behavior trees have fixed 256 nodes (16 children per
-node) and callback leaves, and steering has 256 agents with linear neighbour
-scans and circle obstacle avoidance. Each navgrid holds one flow field at a
-time and rebuilding it is an O(cells) pass. See the README Limitations section
-for the full list.
+node) with callback leaves, and navigation graphs have fixed 256 nodes and
+1024 directed edges. Navigation graphs are waypoint-only (no navmesh
+generation or line-of-sight checks) and use a linear open-set scan in A*. See
+the README Limitations section for the full list.

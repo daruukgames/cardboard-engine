@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "internal.h"
+#include "hair.h"
 #include "raytracer.h"
 #include "shadow.h"
 
@@ -2108,6 +2109,8 @@ struct ce_renderer {
     bool raytracing_enabled;
     bool raytrace_rendered;
     ce_raytracer *raytracer;
+    ce_hair *hair;
+    ce_hair_kernel hair_kernel_request;
 
     ce_v3 sun_direction;
     ce_color sun_color;
@@ -2219,6 +2222,10 @@ ce_renderer *ce_renderer_create(void)
         return NULL;
     }
 
+    renderer->hair = ce__hair_create();
+    if (renderer->hair == NULL)
+        CE_WARN("renderer: GPU hair unavailable; hair materials fall back to base meshes");
+
     if (renderer->particle_shader != NULL) {
         glGenVertexArrays(1, &renderer->particle_vao);
         glGenBuffers(1, &renderer->particle_vbo);
@@ -2312,6 +2319,7 @@ void ce_renderer_destroy(ce_renderer *renderer)
     if (renderer == NULL)
         return;
     ce_raytracer_destroy(renderer->raytracer);
+    ce__hair_destroy(renderer->hair);
     if (renderer->particle_vbo != 0)
         glDeleteBuffers(1, &renderer->particle_vbo);
     if (renderer->particle_vao != 0)
@@ -4351,16 +4359,32 @@ static const ce_mesh *slot_render_mesh(const ce_scene_slot *slot)
 {
     if (slot->instances != NULL && slot->instances->mesh != NULL)
         return slot->instances->mesh;
+    if (slot->has_lod && slot->lod_level > 0 &&
+        slot->lod_level < slot->lod_level_count &&
+        slot->lod_meshes[slot->lod_level] != NULL)
+        return slot->lod_meshes[slot->lod_level];
     return slot->mesh;
+}
+
+static bool slot_uses_lod_above_zero(const ce_scene_slot *slot)
+{
+    if (slot->instances != NULL && slot->instances->mesh != NULL)
+        return false;
+    return slot->has_lod && slot->lod_level > 0 &&
+           slot->lod_level < slot->lod_level_count &&
+           slot->lod_meshes[slot->lod_level] != NULL;
 }
 
 static void slot_render_bounds(const ce_scene_slot *slot, const ce_mesh *mesh,
                                ce_v3 *center_out, float *radius_out)
 {
-    ce_v3 local_center = slot->instances != NULL ? slot->instances->bounds_center
-                                                 : mesh->bounding_center;
-    float local_radius = slot->instances != NULL ? slot->instances->bounds_radius
-                                                 : mesh->bounding_radius;
+    const ce_mesh *base = slot->mesh != NULL ? slot->mesh : mesh;
+    ce_v3 local_center = slot->instances != NULL
+                             ? slot->instances->bounds_center
+                             : (base != NULL ? base->bounding_center : ce_v3_make(0, 0, 0));
+    float local_radius = slot->instances != NULL
+                             ? slot->instances->bounds_radius
+                             : (base != NULL ? base->bounding_radius : 0.0f);
     const ce_mat4 *model = &slot->model;
     float scale_x = sqrtf(model->m[0] * model->m[0] + model->m[1] * model->m[1] +
                           model->m[2] * model->m[2]);
@@ -4641,6 +4665,8 @@ static void draw_water_slot(ce_renderer *renderer, ce_shader *shader,
     ++renderer->stats.water_draws;
     ++renderer->stats.mesh_draws;
     ++renderer->stats.entities_drawn;
+    if (slot_uses_lod_above_zero(slot))
+        ++renderer->stats.lod_draws;
     if (instanced)
         renderer->stats.instances += draw_count;
     renderer->stats.triangles += (int)(mesh->index_count / 3) * draw_count;
@@ -4791,6 +4817,8 @@ static void draw_scene_slot(ce_renderer *renderer, ce_shader *shader,
     }
     ++renderer->stats.mesh_draws;
     ++renderer->stats.entities_drawn;
+    if (slot_uses_lod_above_zero(slot))
+        ++renderer->stats.lod_draws;
     if (instanced)
         renderer->stats.instances += draw_count;
     renderer->stats.triangles += (int)(mesh->index_count / 3) * draw_count;
@@ -4889,6 +4917,40 @@ static bool render_planar_reflection(ce_renderer *renderer, ce_scene *scene,
     return true;
 }
 
+static void draw_hair_slots(ce_renderer *renderer, const ce_hair_frame *frame,
+                            const ce_scene_slot *slots,
+                            const ce_scene_slot *const *draws, int count)
+{
+    if (renderer == NULL || renderer->hair == NULL || count <= 0)
+        return;
+
+    for (int i = 0; i < count; ++i) {
+        const ce_scene_slot *slot = draws[i];
+        if (slot == NULL)
+            continue;
+        const ce_mesh *mesh = slot_render_mesh(slot);
+        if (mesh == NULL)
+            continue;
+        ce_hair_kernel kernel_out = CE_HAIR_KERNEL_AUTO;
+        int specialized = 0;
+        uint32_t seed_offset = (uint32_t)(slot - slots) * 7919u;
+        int strands = ce__hair_draw_slot(renderer->hair, frame, slot, mesh,
+                                         seed_offset, &kernel_out, &specialized);
+        if (strands > 0) {
+            ++renderer->stats.hair_draws;
+            renderer->stats.hair_strands += strands;
+            renderer->stats.hair_kernel = kernel_out;
+            renderer->stats.hair_specialized |= specialized ? 1 : 0;
+        }
+    }
+
+    glBindVertexArray(0);
+    ce_render_state restore = ce_render_state_default();
+    ce_render_state_apply(&restore);
+    glUseProgram(0);
+    glActiveTexture(GL_TEXTURE0);
+}
+
 void ce_renderer_draw_scene(ce_renderer *renderer, ce_scene *scene)
 {
     if (renderer == NULL || scene == NULL)
@@ -4896,6 +4958,7 @@ void ce_renderer_draw_scene(ce_renderer *renderer, ce_scene *scene)
     double start = ce_time_now();
     renderer->stats.shadow_casters = 0;
 
+    /* GPU hair is forward-only and is not drawn in the ray-traced path. */
     if (renderer->raytracing_enabled) {
         ce_raytracer *tracer = ce_renderer_raytracer(renderer);
         if (tracer != NULL) {
@@ -4929,6 +4992,17 @@ void ce_renderer_draw_scene(ce_renderer *renderer, ce_scene *scene)
                 return;
             }
         }
+    }
+
+    /* Pick LOD levels once per frame before shadow, GI and main passes draw. */
+    for (int i = 1; i < scene->high_water; ++i) {
+        const ce_scene_slot *slot = &scene->slots[i];
+        if (!slot->alive || !slot->has_mesh || !slot->visible ||
+            !slot->active_effective || !slot->has_lod)
+            continue;
+        ce_entity entity = {(uint32_t)i, slot->generation};
+        if (ce_scene_lod_select(scene, entity, renderer->camera.position) >= 0)
+            ++renderer->stats.lod_entities;
     }
 
     if (renderer->shadows_enabled && renderer->shadow_fbo != 0 &&
@@ -5080,6 +5154,41 @@ void ce_renderer_draw_scene(ce_renderer *renderer, ce_scene *scene)
     if (light_count > 0 && light_ranges_location >= 0)
         glUniform1fv(light_ranges_location, light_count, light_ranges);
 
+    ce_hair_frame hair_frame;
+    memset(&hair_frame, 0, sizeof(hair_frame));
+    if (renderer->hair != NULL) {
+        hair_frame.view_projection = view_projection;
+        hair_frame.camera_position = renderer->camera.position;
+        float fov_radians = renderer->camera.fov_y_degrees * (CE_PI / 180.0f);
+        hair_frame.pixel_scale =
+            2.0f * tanf(fov_radians * 0.5f) / (float)renderer->viewport_height;
+        hair_frame.sun_direction = renderer->sun_direction;
+        hair_frame.sun_color = renderer->sun_color;
+        hair_frame.sun_intensity = renderer->sun_intensity;
+        hair_frame.ambient_sky = renderer->ambient_sky;
+        hair_frame.ambient_ground = renderer->ambient_ground;
+        hair_frame.fog_color = renderer->fog_color;
+        hair_frame.fog_density = renderer->fog_density;
+        hair_frame.fog_height = renderer->fog_height;
+        hair_frame.fog_falloff = renderer->fog_falloff;
+        hair_frame.time = renderer->time;
+        hair_frame.shadow_texture = renderer->shadow_texture;
+        hair_frame.light_view_projection = renderer->light_view_projection;
+        hair_frame.shadow_texel = renderer->shadow_texel;
+        hair_frame.shadow_bias = renderer->shadow_bias;
+        hair_frame.shadow_strength = renderer->shadow_strength;
+        hair_frame.shadow_softness = renderer->shadow_softness;
+        hair_frame.light_count = light_count < CE_MAX_POINT_LIGHTS
+                                     ? light_count
+                                     : CE_MAX_POINT_LIGHTS;
+        for (int i = 0; i < hair_frame.light_count; ++i) {
+            hair_frame.light_positions[i] = light_positions[i];
+            hair_frame.light_colors[i] = light_colors[i];
+            hair_frame.light_ranges[i] = light_ranges[i];
+        }
+        ce__hair_begin_frame(renderer->hair);
+    }
+
     const ce_texture *white = ce__gfx_white_texture();
 
     struct transparent_draw {
@@ -5090,6 +5199,8 @@ void ce_renderer_draw_scene(ce_renderer *renderer, ce_scene *scene)
     int transparent_count = 0;
     struct water_draw water_draws[CE_MAX_ENTITIES];
     int water_count = 0;
+    const ce_scene_slot *hair_draws[CE_MAX_ENTITIES];
+    int hair_count = 0;
 
     for (int i = 1; i < scene->high_water; ++i) {
         const ce_scene_slot *slot = &scene->slots[i];
@@ -5124,9 +5235,17 @@ void ce_renderer_draw_scene(ce_renderer *renderer, ce_scene *scene)
         }
 
         draw_scene_slot(renderer, shader, slot, mesh, white, false, false);
+        if (slot->material.hair_enabled && renderer->hair != NULL &&
+            hair_count < CE_MAX_ENTITIES) {
+            hair_draws[hair_count++] = slot;
+        }
     }
 
     glBindVertexArray(0);
+
+    /* GPU hair strands are forward-only and drawn over the opaque scene; they
+     * do not cast shadows or appear in reflections and water captures. */
+    draw_hair_slots(renderer, &hair_frame, scene->slots, hair_draws, hair_count);
 
     /* Soft contact shadows. They are unlit, do not write depth and blend over
      * the floor after the opaque scene. */
@@ -5287,6 +5406,25 @@ void ce_renderer_end(ce_renderer *renderer)
     glBindVertexArray(0);
     glUseProgram(0);
     renderer->in_frame = false;
+}
+
+void ce_renderer_set_hair_kernel(ce_renderer *renderer, ce_hair_kernel kernel)
+{
+    if (renderer == NULL)
+        return;
+    renderer->hair_kernel_request = kernel;
+    if (renderer->hair != NULL)
+        ce__hair_set_kernel(renderer->hair, kernel);
+}
+
+ce_hair_kernel ce_renderer_hair_kernel(const ce_renderer *renderer)
+{
+    if (renderer == NULL)
+        return CE_HAIR_KERNEL_AUTO;
+    if (renderer->hair != NULL)
+        return ce__hair_kernel(renderer->hair);
+    return (int)renderer->hair_kernel_request >= 0 ? renderer->hair_kernel_request
+                                                   : CE_HAIR_KERNEL_AUTO;
 }
 
 void ce_renderer_set_raytracing_enabled(ce_renderer *renderer, bool enabled)

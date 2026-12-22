@@ -4,7 +4,7 @@
 
 [project]
 name = "Cardboard Engine"
-version = "1.0.0-rc5"
+version = "1.0.0-rc6"
 description = "A from-scratch OpenGL game engine in C11 for Linux and PS5 homebrew."
 default_targets = ["demo"]
 
@@ -54,6 +54,8 @@ exclude = ["src/platform_ps5.c"]
 [target.cardboard.object_deps]
 shader_prefabs = ["shader-prefabs"]
 raytracer = ["raytracer-kernels"]
+hair = ["hair-kernels"]
+voxel = ["voxel-kernels"]
 
 [target.shader-prefabs]
 kind = "generate"
@@ -70,6 +72,22 @@ description = "Embed the ray-tracing GLSL kernels into a C header."
 inputs = ["src/kernels/*.glsl", "src/kernels/*.comp", "src/kernels/*.vert", "src/kernels/*.frag", "tools/embed_raytracer_kernels.py"]
 outputs = ["src/raytracer_kernels.h"]
 command = "python3 tools/embed_raytracer_kernels.py"
+
+[target.hair-kernels]
+kind = "generate"
+group = "Engine"
+description = "Embed the GPU hair strand kernels and ribbon shaders into a C header."
+inputs = ["src/kernels/hair_*.glsl", "src/kernels/hair_*.comp", "src/kernels/hair_*.vert", "src/kernels/hair_*.frag", "tools/embed_hair_kernels.py"]
+outputs = ["src/hair_kernels.h"]
+command = "python3 tools/embed_hair_kernels.py"
+
+[target.voxel-kernels]
+kind = "generate"
+group = "Engine"
+description = "Embed the portable voxel greedy meshing compute kernel into a C header."
+inputs = ["src/kernels/voxel_greedy.comp", "tools/embed_voxel_kernels.py"]
+outputs = ["src/voxel_kernels.h"]
+command = "python3 tools/embed_voxel_kernels.py"
 
 # ---------------------------------------------------------------------------
 # Demos and tools
@@ -117,6 +135,15 @@ group = "Demos"
 description = "In-house ray tracer demo with RTGI."
 output = "cardboard_raytrace"
 sources = ["examples/raytrace_demo/main.c"]
+deps = ["cardboard"]
+libs = ["{ce_link_libs}"]
+
+[target.hair]
+kind = "exe"
+group = "Demos"
+description = "GPU hair strand showcase."
+output = "cardboard_hair"
+sources = ["examples/hair_demo/main.c"]
 deps = ["cardboard"]
 libs = ["{ce_link_libs}"]
 
@@ -174,7 +201,9 @@ kind = "exe"
 group = "Checks"
 description = "Host unit tests for the platform-independent core."
 output = "cardboard_tests"
-sources = ["tests/ce_tests.c"]
+sources = [
+  "tests/ce_tests.c",
+]
 deps = ["cardboard", "script-fixture"]
 libs = ["{ce_link_libs}"]
 
@@ -222,6 +251,18 @@ group = "Actions"
 description = "Build and open the ray-tracing demo. `cebs run raytrace` is an alias."
 deps = ["raytrace"]
 commands = ["{build}/cardboard_raytrace"]
+
+[action.run-hair]
+group = "Actions"
+description = "Build and open the GPU hair strand demo."
+deps = ["hair"]
+commands = ["{build}/cardboard_hair"]
+
+[action.hair-capture]
+group = "Actions"
+description = "Render the deterministic hair demo frame to build/hair_capture.png."
+deps = ["hair"]
+commands = ["{build}/cardboard_hair --capture {build}/hair_capture.png --size 1600x900 --frames 3"]
 
 [action.run-arcade]
 group = "Actions"

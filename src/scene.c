@@ -27,6 +27,18 @@ static const ce_scene_slot *const_slot_for(const ce_scene *scene, ce_entity enti
     return slot;
 }
 
+static void clear_lod_slot(ce_scene_slot *slot)
+{
+    if (slot == NULL)
+        return;
+    slot->has_lod = false;
+    memset(slot->lod_meshes, 0, sizeof(slot->lod_meshes));
+    memset(slot->lod_distances, 0, sizeof(slot->lod_distances));
+    slot->lod_level_count = 0;
+    slot->lod_level = 0;
+    slot->lod_hysteresis = 0.0f;
+}
+
 static ce_mat4 local_matrix(const ce_scene_slot *slot)
 {
     return ce_mat4_multiply(
@@ -353,6 +365,8 @@ void ce_scene_set_mesh(ce_scene *scene, ce_entity entity, ce_mesh *mesh,
     ce_scene_slot *slot = slot_for(scene, entity);
     if (slot == NULL)
         return;
+    if (slot->mesh != mesh)
+        clear_lod_slot(slot);
     slot->has_mesh = mesh != NULL;
     slot->mesh = mesh;
     if (mesh == NULL || (slot->instances != NULL && slot->instances->mesh != mesh))
@@ -371,6 +385,8 @@ void ce_scene_set_instances(ce_scene *scene, ce_entity entity, ce_instances *ins
         return;
     slot->instances = instances;
     if (instances != NULL && instances->mesh != NULL) {
+        if (slot->mesh != instances->mesh)
+            clear_lod_slot(slot);
         slot->has_mesh = true;
         slot->mesh = instances->mesh;
         if (!slot->has_transform) {
@@ -536,8 +552,106 @@ ce_entity ce_scene_clone(ce_scene *scene, ce_entity entity)
     destination->generation = copy.generation;
     destination->alive = true;
     destination->active_effective = true;
+    destination->lod_level = 0;
     ce__scene_refresh(scene);
     return copy;
+}
+
+bool ce_scene_set_lod(ce_scene *scene, ce_entity entity,
+                      const ce_mesh *const *meshes, int level_count,
+                      const float *distances, float hysteresis)
+{
+    ce_scene_slot *slot = slot_for(scene, entity);
+    if (slot == NULL || !slot->has_mesh || slot->mesh == NULL)
+        return false;
+    if (meshes == NULL || level_count < 1 || level_count > CE_SCENE_MAX_LOD_LEVELS)
+        return false;
+    if (!isfinite(hysteresis) || hysteresis < 0.0f)
+        return false;
+    for (int i = 0; i < level_count; ++i) {
+        if (meshes[i] == NULL)
+            return false;
+    }
+    if (meshes[0] != slot->mesh)
+        return false;
+    if (level_count > 1) {
+        if (distances == NULL)
+            return false;
+        for (int i = 0; i < level_count - 1; ++i) {
+            if (!isfinite(distances[i]) || distances[i] < 0.0f)
+                return false;
+            if (i > 0 && distances[i] < distances[i - 1])
+                return false;
+        }
+    }
+
+    memset(slot->lod_meshes, 0, sizeof(slot->lod_meshes));
+    memset(slot->lod_distances, 0, sizeof(slot->lod_distances));
+    for (int i = 0; i < level_count; ++i)
+        slot->lod_meshes[i] = meshes[i];
+    for (int i = 0; i < level_count - 1; ++i)
+        slot->lod_distances[i] = distances[i];
+    slot->has_lod = true;
+    slot->lod_level_count = level_count;
+    slot->lod_level = 0;
+    slot->lod_hysteresis = hysteresis;
+    return true;
+}
+
+void ce_scene_clear_lod(ce_scene *scene, ce_entity entity)
+{
+    ce_scene_slot *slot = slot_for(scene, entity);
+    if (slot == NULL)
+        return;
+    clear_lod_slot(slot);
+}
+
+int ce_scene_lod_level_count(const ce_scene *scene, ce_entity entity)
+{
+    const ce_scene_slot *slot = const_slot_for(scene, entity);
+    if (slot == NULL || !slot->has_lod)
+        return 0;
+    return slot->lod_level_count;
+}
+
+int ce_scene_lod_selected(const ce_scene *scene, ce_entity entity)
+{
+    const ce_scene_slot *slot = const_slot_for(scene, entity);
+    if (slot == NULL || !slot->has_lod)
+        return -1;
+    return slot->lod_level;
+}
+
+const ce_mesh *ce_scene_lod_mesh(const ce_scene *scene, ce_entity entity, int level)
+{
+    const ce_scene_slot *slot = const_slot_for(scene, entity);
+    if (slot == NULL || !slot->has_lod || level < 0 || level >= slot->lod_level_count)
+        return NULL;
+    return slot->lod_meshes[level];
+}
+
+int ce_scene_lod_select(ce_scene *scene, ce_entity entity, ce_v3 camera_position)
+{
+    ce_scene_slot *slot = slot_for(scene, entity);
+    if (slot == NULL || !slot->has_lod)
+        return -1;
+
+    float dx = slot->model.m[12] - camera_position.x;
+    float dy = slot->model.m[13] - camera_position.y;
+    float dz = slot->model.m[14] - camera_position.z;
+    float distance = sqrtf(dx * dx + dy * dy + dz * dz);
+    float hysteresis = slot->lod_hysteresis;
+
+    int level = slot->lod_level;
+    if (level < 0 || level >= slot->lod_level_count)
+        level = 0;
+    while (level < slot->lod_level_count - 1 &&
+           distance > slot->lod_distances[level] + hysteresis)
+        ++level;
+    while (level > 0 && distance < slot->lod_distances[level - 1] - hysteresis)
+        --level;
+    slot->lod_level = level;
+    return level;
 }
 
 static void despawn_tree(ce_scene *scene, ce_entity entity, int depth)
@@ -965,6 +1079,39 @@ ce_material ce_material_default(void)
     material.state = ce_render_state_default();
     material.water_enabled = false;
     material.water = ce_water_default();
+    material.hair_enabled = false;
+    material.hair = ce_hair_default();
+    return material;
+}
+
+ce_hair_settings ce_hair_default(void)
+{
+    ce_hair_settings hair;
+    memset(&hair, 0, sizeof(hair));
+    hair.tint = ce_color_make(0.46f, 0.29f, 0.16f, 1.0f);
+    hair.wind = ce_v3_make(1.0f, 0.0f, 0.35f);
+    hair.density = 420.0f;
+    hair.length = 0.18f;
+    hair.thickness = 0.008f;
+    hair.taper = 0.82f;
+    hair.clump = 0.45f;
+    hair.clump_scale = 7.0f;
+    hair.frizz = 0.38f;
+    hair.flow = 0.55f;
+    hair.gravity = 0.55f;
+    hair.wind_strength = 0.35f;
+    hair.roughness = 0.38f;
+    hair.segments = 5;
+    hair.seed = 12345u;
+    return hair;
+}
+
+ce_material ce_material_hair(ce_color color)
+{
+    ce_material material = ce_material_default();
+    material.hair_enabled = true;
+    material.hair = ce_hair_default();
+    material.hair.tint = color;
     return material;
 }
 

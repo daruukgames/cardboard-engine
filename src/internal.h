@@ -48,6 +48,8 @@ struct ce_mesh {
     int vertex_count;
     uint32_t *cpu_indices;
     int cpu_index_count;
+    /* Unique per live mesh; lets GPU caches reject a recycled mesh pointer. */
+    uint32_t serial;
 };
 
 struct ce_texture {
@@ -135,6 +137,13 @@ typedef struct ce_scene_slot {
     char name[32];
     uint32_t tags;
     ce_entity parent;
+
+    bool has_lod;
+    const ce_mesh *lod_meshes[CE_SCENE_MAX_LOD_LEVELS];
+    float lod_distances[CE_SCENE_MAX_LOD_LEVELS - 1];
+    int lod_level_count;
+    int lod_level;
+    float lod_hysteresis;
 } ce_scene_slot;
 
 struct ce_scene {
@@ -197,6 +206,8 @@ typedef struct ce__physics_body_snapshot {
     bool use_gravity;
     bool grounded;
     bool is_trigger;
+    uint32_t layer;
+    uint32_t mask;
     int convex_count;
     ce_v3 convex_points[CE_PHYSICS_MAX_CONVEX_POINTS];
     /* Document index while parsing; resolved live handle when restoring. */
@@ -273,6 +284,8 @@ char *ce__asset_read_file(const char *path, size_t *size_out);
 void ce__asset_path_directory(const char *path, char *out, size_t size);
 bool ce__asset_path_is_absolute(const char *path);
 bool ce__asset_join_path(const char *directory, const char *file, char *out, size_t size);
+void ce__shader_default_name(const char *vertex_path, const char *fragment_path,
+                             char *out, size_t size);
 void ce__asset_normalize_slashes(char *text);
 /* Decodes %XX escapes in place. */
 void ce__asset_percent_decode(char *text);
@@ -297,6 +310,11 @@ uint32_t ce__mesh_builder_vertex(ce_mesh_builder *builder, ce_vertex vertex);
 bool ce__mesh_builder_triangle(ce_mesh_builder *builder, ce_vertex a, ce_vertex b,
                                ce_vertex c);
 ce_mesh *ce__mesh_builder_build(ce_mesh_builder *builder);
+/* Wraps caller-owned, already-allocated VBO/IBO storage as a ce_mesh. On
+ * success the mesh owns vbo/ibo and frees them in ce_mesh_destroy(); on NULL
+ * return the caller still owns them. No CPU vertex/index copy is made. */
+ce_mesh *ce__mesh_create_owned_gpu(GLuint vbo, GLuint ibo, int index_count,
+                                   ce_aabb bounds);
 
 /* --- JSON ----------------------------------------------------------------- */
 

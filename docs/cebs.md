@@ -159,7 +159,7 @@ an error naming the section.
 ```toml
 [project]
 name = "Cardboard Engine"
-version = "1.0.0-rc5"
+version = "1.0.0-rc6"
 description = "..."
 default_targets = ["demo"]
 

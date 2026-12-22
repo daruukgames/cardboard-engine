@@ -199,6 +199,18 @@ static bool water_equal(const ce_water_settings *a, const ce_water_settings *b)
            a->caustics == b->caustics;
 }
 
+static bool hair_equal(const ce_hair_settings *a, const ce_hair_settings *b)
+{
+    return color_equal(a->tint, b->tint) && vec3_equal(a->wind, b->wind) &&
+           a->density == b->density && a->length == b->length &&
+           a->thickness == b->thickness && a->taper == b->taper &&
+           a->clump == b->clump && a->clump_scale == b->clump_scale &&
+           a->frizz == b->frizz && a->flow == b->flow &&
+           a->gravity == b->gravity && a->wind_strength == b->wind_strength &&
+           a->roughness == b->roughness && a->segments == b->segments &&
+           a->seed == b->seed;
+}
+
 static bool material_equal(const ce_material *a, const ce_material *b)
 {
     return a->albedo == b->albedo && vec4_equal(a->tint, b->tint) &&
@@ -207,7 +219,8 @@ static bool material_equal(const ce_material *a, const ce_material *b)
            a->normal_strength == b->normal_strength &&
            a->alpha_cutoff == b->alpha_cutoff &&
            render_state_equal(&a->state, &b->state) &&
-           a->water_enabled == b->water_enabled && water_equal(&a->water, &b->water);
+           a->water_enabled == b->water_enabled && water_equal(&a->water, &b->water) &&
+           a->hair_enabled == b->hair_enabled && hair_equal(&a->hair, &b->hair);
 }
 
 static const char *mesh_resource_name(const ce_resource_registry *registry,
@@ -405,6 +418,47 @@ static bool write_water_settings(text_buffer *tb, int level, bool *first,
     return !tb->failed;
 }
 
+static bool write_hair_settings(text_buffer *tb, int level, bool *first,
+                                const ce_hair_settings *hair)
+{
+    field_name(tb, level, first, "hair");
+    tb_putc(tb, '{');
+    bool inner = true;
+    int child = level + 1;
+    field_name(tb, child, &inner, "tint");
+    write_color_array(tb, hair->tint);
+    field_name(tb, child, &inner, "wind");
+    write_vec3_array(tb, hair->wind);
+    field_name(tb, child, &inner, "density");
+    tb_float(tb, hair->density);
+    field_name(tb, child, &inner, "length");
+    tb_float(tb, hair->length);
+    field_name(tb, child, &inner, "thickness");
+    tb_float(tb, hair->thickness);
+    field_name(tb, child, &inner, "taper");
+    tb_float(tb, hair->taper);
+    field_name(tb, child, &inner, "clump");
+    tb_float(tb, hair->clump);
+    field_name(tb, child, &inner, "clump_scale");
+    tb_float(tb, hair->clump_scale);
+    field_name(tb, child, &inner, "frizz");
+    tb_float(tb, hair->frizz);
+    field_name(tb, child, &inner, "flow");
+    tb_float(tb, hair->flow);
+    field_name(tb, child, &inner, "gravity");
+    tb_float(tb, hair->gravity);
+    field_name(tb, child, &inner, "wind_strength");
+    tb_float(tb, hair->wind_strength);
+    field_name(tb, child, &inner, "roughness");
+    tb_float(tb, hair->roughness);
+    field_name(tb, child, &inner, "segments");
+    tb_appendf(tb, "%d", hair->segments);
+    field_name(tb, child, &inner, "seed");
+    tb_appendf(tb, "%u", hair->seed);
+    close_object(tb, level);
+    return !tb->failed;
+}
+
 static bool write_material_inline(text_buffer *tb, int level, const ce_material *material,
                                   const ce_resource_registry *registry)
 {
@@ -433,6 +487,10 @@ static bool write_material_inline(text_buffer *tb, int level, const ce_material 
     if (!write_render_state(tb, child, &first, &material->state))
         return false;
     if (!write_water_settings(tb, child, &first, &material->water))
+        return false;
+    field_name(tb, child, &first, "hair_enabled");
+    tb_puts(tb, material->hair_enabled ? "true" : "false");
+    if (!write_hair_settings(tb, child, &first, &material->hair))
         return false;
     close_object(tb, level);
     return !tb->failed;
@@ -653,6 +711,10 @@ static void write_physics_runtime(text_buffer *tb, int level, bool *first,
             tb_puts(tb, b->grounded ? "true" : "false");
             field_name(tb, body_level, &body_first, "trigger");
             tb_puts(tb, b->is_trigger ? "true" : "false");
+            field_name(tb, body_level, &body_first, "layer");
+            tb_appendf(tb, "%u", b->layer);
+            field_name(tb, body_level, &body_first, "mask");
+            tb_appendf(tb, "%u", b->mask);
             field_name(tb, body_level, &body_first, "convex_count");
             tb_appendf(tb, "%d", b->convex_count);
             field_name(tb, body_level, &body_first, "convex_points");
@@ -1554,6 +1616,57 @@ static bool parse_water(json_reader *r, ce_water_settings *water)
     return true;
 }
 
+static bool parse_hair(json_reader *r, ce_hair_settings *hair)
+{
+    if (!jr_object_begin(r))
+        return false;
+    bool first = true;
+    while (!jr_object_end(r, &first)) {
+        char key[64];
+        if (!jr_key(r, key, sizeof(key)))
+            return false;
+        bool ok = true;
+        if (strcmp(key, "tint") == 0)
+            ok = jr_color(r, &hair->tint);
+        else if (strcmp(key, "wind") == 0) {
+            ce_v3 value;
+            ok = jr_vec3(r, &value);
+            if (ok)
+                hair->wind = value;
+        } else if (strcmp(key, "density") == 0)
+            ok = jr_float(r, &hair->density);
+        else if (strcmp(key, "length") == 0)
+            ok = jr_float(r, &hair->length);
+        else if (strcmp(key, "thickness") == 0)
+            ok = jr_float(r, &hair->thickness);
+        else if (strcmp(key, "taper") == 0)
+            ok = jr_float(r, &hair->taper);
+        else if (strcmp(key, "clump") == 0)
+            ok = jr_float(r, &hair->clump);
+        else if (strcmp(key, "clump_scale") == 0)
+            ok = jr_float(r, &hair->clump_scale);
+        else if (strcmp(key, "frizz") == 0)
+            ok = jr_float(r, &hair->frizz);
+        else if (strcmp(key, "flow") == 0)
+            ok = jr_float(r, &hair->flow);
+        else if (strcmp(key, "gravity") == 0)
+            ok = jr_float(r, &hair->gravity);
+        else if (strcmp(key, "wind_strength") == 0)
+            ok = jr_float(r, &hair->wind_strength);
+        else if (strcmp(key, "roughness") == 0)
+            ok = jr_float(r, &hair->roughness);
+        else if (strcmp(key, "segments") == 0)
+            ok = jr_int_range(r, -2147483647 - 1, 2147483647, &hair->segments);
+        else if (strcmp(key, "seed") == 0)
+            ok = jr_uint32(r, &hair->seed);
+        else
+            ok = jr_skip_value(r);
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
 static bool parse_material(json_reader *r, const ce_resource_registry *registry,
                            ce_material *material)
 {
@@ -1584,10 +1697,14 @@ static bool parse_material(json_reader *r, const ce_resource_registry *registry,
             ok = jr_float(r, &material->alpha_cutoff);
         } else if (strcmp(key, "water_enabled") == 0) {
             ok = jr_bool(r, &material->water_enabled);
+        } else if (strcmp(key, "hair_enabled") == 0) {
+            ok = jr_bool(r, &material->hair_enabled);
         } else if (strcmp(key, "state") == 0) {
             ok = parse_render_state(r, &material->state);
         } else if (strcmp(key, "water") == 0) {
             ok = parse_water(r, &material->water);
+        } else if (strcmp(key, "hair") == 0) {
+            ok = parse_hair(r, &material->hair);
         } else {
             ok = jr_skip_value(r);
         }
@@ -2185,6 +2302,8 @@ static bool parse_physics_body(json_reader *r, ce__physics_body_snapshot *out)
     memset(out, 0, sizeof(*out));
     out->entity_index = -1;
     out->entity = CE_ENTITY_INVALID;
+    out->layer = 1u;
+    out->mask = 0xFFFFFFFFu;
     unsigned seen = 0;
     if (!jr_object_begin(r))
         return false;
@@ -2257,6 +2376,10 @@ static bool parse_physics_body(json_reader *r, ce__physics_body_snapshot *out)
                 seen |= 1u << 13;
         } else if (strcmp(key, "trigger") == 0) {
             ok = jr_bool(r, &out->is_trigger);
+        } else if (strcmp(key, "layer") == 0) {
+            ok = jr_uint32(r, &out->layer);
+        } else if (strcmp(key, "mask") == 0) {
+            ok = jr_uint32(r, &out->mask);
         } else if (strcmp(key, "convex_count") == 0) {
             ok = jr_int_range(r, 0, CE_PHYSICS_MAX_CONVEX_POINTS,
                               &out->convex_count);

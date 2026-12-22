@@ -414,7 +414,8 @@ static const char *prefab_texture_name(const ce_resource_registry *registry,
 }
 
 static bool prefab_write_material(snap_writer *w, const ce_material *m,
-                                  const ce_resource_registry *registry)
+                                  const ce_resource_registry *registry,
+                                  bool include_hair)
 {
     const char *albedo = m->albedo != NULL ? prefab_texture_name(registry, m->albedo) : NULL;
     const char *normal =
@@ -458,6 +459,24 @@ static bool prefab_write_material(snap_writer *w, const ce_material *m,
     sw_float(w, m->water.foam);
     sw_float(w, m->water.specular);
     sw_float(w, m->water.caustics);
+    if (include_hair) {
+        sw_bool(w, m->hair_enabled);
+        sw_color(w, m->hair.tint);
+        sw_v3(w, m->hair.wind);
+        sw_float(w, m->hair.density);
+        sw_float(w, m->hair.length);
+        sw_float(w, m->hair.thickness);
+        sw_float(w, m->hair.taper);
+        sw_float(w, m->hair.clump);
+        sw_float(w, m->hair.clump_scale);
+        sw_float(w, m->hair.frizz);
+        sw_float(w, m->hair.flow);
+        sw_float(w, m->hair.gravity);
+        sw_float(w, m->hair.wind_strength);
+        sw_float(w, m->hair.roughness);
+        sw_int(w, m->hair.segments);
+        sw_u32(w, m->hair.seed);
+    }
     return !w->failed;
 }
 
@@ -468,15 +487,20 @@ bool ce_prefab_save(const ce_prefab *prefab, const ce_resource_registry *registr
         path[0] == '\0')
         return false;
     bool has_instances = false;
+    bool has_hair = false;
     for (int i = 0; i < prefab->count; ++i) {
-        if (prefab->items[i].has_instances) {
+        if (prefab->items[i].has_instances)
             has_instances = true;
-            break;
-        }
+        if (prefab->items[i].material.hair_enabled)
+            has_hair = true;
     }
+    /* CEPREF03 carries the hair fields and always includes the per-item
+     * instance section; snapshots without hair keep the old layout/magic. */
+    const char *magic = has_hair ? "CEPREF03" : (has_instances ? "CEPREF02" : "CEPREF01");
+    bool write_instances = has_instances || has_hair;
     snap_writer w;
     memset(&w, 0, sizeof(w));
-    sw_bytes(&w, has_instances ? "CEPREF02" : "CEPREF01", 8);
+    sw_bytes(&w, magic, 8);
     sw_u32(&w, (uint32_t)prefab->count);
     for (int i = 0; i < prefab->count && !w.failed; ++i) {
         const prefab_entity *item = &prefab->items[i];
@@ -504,7 +528,7 @@ bool ce_prefab_save(const ce_prefab *prefab, const ce_resource_registry *registr
         sw_v3(&w, item->scale);
         sw_bool(&w, item->has_mesh);
         sw_string(&w, mesh_name != NULL ? mesh_name : "");
-        if (!prefab_write_material(&w, &item->material, registry)) {
+        if (!prefab_write_material(&w, &item->material, registry, has_hair)) {
             CE_ERROR("prefab save: material textures on '%s' are not bound in the registry",
                      item->name);
             w.failed = true;
@@ -525,7 +549,7 @@ bool ce_prefab_save(const ce_prefab *prefab, const ce_resource_registry *registr
         sw_float(&w, item->shadow_radius_x);
         sw_float(&w, item->shadow_radius_z);
         sw_float(&w, item->shadow_opacity);
-        if (has_instances) {
+        if (write_instances) {
             const char *instance_mesh_name = NULL;
             if (item->has_instances) {
                 if (item->instance_mesh == NULL || item->instance_transforms == NULL ||
@@ -655,7 +679,8 @@ static char *sr_string(snap_reader *r)
 }
 
 static bool prefab_read_material(snap_reader *r, ce_material *m,
-                                 const ce_resource_registry *registry)
+                                 const ce_resource_registry *registry,
+                                 bool include_hair)
 {
     char *albedo_name = sr_string(r);
     char *normal_name = sr_string(r);
@@ -730,6 +755,24 @@ static bool prefab_read_material(snap_reader *r, ce_material *m,
     m->water.foam = sr_float(r);
     m->water.specular = sr_float(r);
     m->water.caustics = sr_float(r);
+    if (include_hair) {
+        m->hair_enabled = sr_bool(r);
+        m->hair.tint = sr_color(r);
+        m->hair.wind = sr_v3(r);
+        m->hair.density = sr_float(r);
+        m->hair.length = sr_float(r);
+        m->hair.thickness = sr_float(r);
+        m->hair.taper = sr_float(r);
+        m->hair.clump = sr_float(r);
+        m->hair.clump_scale = sr_float(r);
+        m->hair.frizz = sr_float(r);
+        m->hair.flow = sr_float(r);
+        m->hair.gravity = sr_float(r);
+        m->hair.wind_strength = sr_float(r);
+        m->hair.roughness = sr_float(r);
+        m->hair.segments = sr_int(r);
+        m->hair.seed = sr_u32(r);
+    }
     return !r->failed;
 }
 
@@ -770,12 +813,15 @@ ce_prefab *ce_prefab_load(const char *path, const ce_resource_registry *registry
     r.failed = false;
     char magic[8];
     if (!sr_bytes(&r, magic, 8) ||
-        (memcmp(magic, "CEPREF01", 8) != 0 && memcmp(magic, "CEPREF02", 8) != 0)) {
+        (memcmp(magic, "CEPREF01", 8) != 0 && memcmp(magic, "CEPREF02", 8) != 0 &&
+         memcmp(magic, "CEPREF03", 8) != 0)) {
         free(data);
         CE_ERROR("prefab load: '%s' is not a Cardboard prefab snapshot", path);
         return NULL;
     }
-    bool has_instance_section = memcmp(magic, "CEPREF02", 8) == 0;
+    bool is_v3 = memcmp(magic, "CEPREF03", 8) == 0;
+    bool has_instance_section = memcmp(magic, "CEPREF02", 8) == 0 || is_v3;
+    bool include_hair = is_v3;
     int count = (int)sr_u32(&r);
     if (r.failed || count <= 0 || count > CE_MAX_ENTITIES) {
         free(data);
@@ -831,7 +877,7 @@ ce_prefab *ce_prefab_load(const char *path, const ce_resource_registry *registry
             break;
         }
         free(mesh_name);
-        if (!prefab_read_material(&r, &item->material, registry))
+        if (!prefab_read_material(&r, &item->material, registry, include_hair))
             break;
         item->has_motion = sr_bool(&r);
         item->velocity = sr_v3(&r);

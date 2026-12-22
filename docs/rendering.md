@@ -268,6 +268,138 @@ in the other demos:
 ./build/cardboard_water --capture water.png --size 1280x720 --frames 3
 ```
 
+## Scene LOD
+
+Mesh entities can carry a distance-based level-of-detail component with up to
+`CE_SCENE_MAX_LOD_LEVELS` (4) meshes. Set the entity's base mesh first, then
+register the levels with `ce_scene_set_lod()`:
+
+```c
+const ce_mesh *levels[3] = {high_mesh, mid_mesh, low_mesh};
+float distances[2] = {18.0f, 60.0f};
+ce_scene_set_lod(scene, entity, levels, 3, distances, 1.0f);
+```
+
+`meshes[0]` must be the entity's current base mesh, every level mesh must be
+non-NULL, and `distances` holds `level_count - 1` finite, non-negative,
+non-decreasing thresholds. `distances[i]` is where selection switches from
+level `i` to `i + 1`. Changing the entity's base mesh with
+`ce_scene_set_mesh()` clears its LOD component. Meshes are referenced, not
+copied.
+
+`ce_scene_lod_select()` takes a camera position, measures Euclidean distance to
+the entity's world origin and returns the selected level (`0..level_count-1`,
+or `-1` when the entity has no LOD). Selection only changes level after
+crossing a threshold by more than `hysteresis`: moving away switches up when
+`distance > distances[level] + hysteresis`, and moving closer switches down
+when `distance < distances[level-1] - hysteresis`. This avoids flicker at a
+threshold; with zero hysteresis equality does not switch.
+`ce_scene_lod_selected()` reads the current level, `ce_scene_lod_level_count()`
+returns the configured level count and `ce_scene_lod_mesh()` returns a level's
+mesh; `ce_scene_clear_lod()` removes the component.
+
+In each raster frame the renderer runs LOD selection once from its camera and
+draws the selected mesh for the main opaque, transparent and water passes as
+well as directional shadows, GI and planar-reflection captures (and hair uses
+the selected mesh). Bounds, culling and picking always use the base mesh.
+Instanced batches keep their instance mesh and ignore LOD. The component is
+runtime-only and is not stored in scene JSON. `ce_render_stats.lod_entities`
+counts visible LOD-bearing mesh entities selected this frame and
+`ce_render_stats.lod_draws` counts main-pass draws that used a level above 0
+(reflection, shadow and GI passes are not counted).
+
+## GPU hair strands
+
+Any opaque material with `hair_enabled` set grows GPU hair strands on its mesh
+in the forward pass. Build one with `ce_material_hair(color)` (which sets
+`hair_enabled = true` and `hair.tint = color` on top of `ce_material_default()`)
+and tune `material.hair` (`ce_hair_settings`) afterwards:
+
+```c
+ce_material fur = ce_material_hair(ce_color_make(0.95f, 0.36f, 0.28f, 1.0f));
+fur.hair.density = 1000.0f;   /* strands per square unit of surface */
+fur.hair.length = 0.28f;      /* mesh-local units */
+fur.hair.thickness = 0.013f;  /* root ribbon width, mesh-local */
+fur.hair.segments = 6;        /* ribbon segments, clamped to 2..12 */
+ce_scene_set_mesh(scene, entity, sphere_mesh, &fur);
+```
+
+`ce_hair_default()` returns warm brown `tint`, `wind = (1, 0, 0.35)`,
+`density = 420`, `length = 0.18`, `thickness = 0.008`, `taper = 0.82`,
+`clump = 0.45`, `clump_scale = 7`, `frizz = 0.38`, `flow = 0.55`,
+`gravity = 0.55`, `wind_strength = 0.35`, `roughness = 0.38`, `segments = 5`
+and `seed = 12345`. The final strand colour is `material.tint * hair.tint` and
+the combined alpha controls opacity; strands are drawn in the forward opaque
+pass and discard below alpha `0.02` (so alpha `0` hides them). Water takes
+precedence over hair: a material with `water_enabled` never grows strands.
+Hair is ignored when ray tracing is enabled, and does not cast directional,
+GI or planar-water-reflection shadows in this version; strands still receive
+the directional shadow map, up to four point lights, ambient sky/ground and
+uniform or height fog.
+
+**Strand growth and shading.** A compute shader builds one packed descriptor
+per strand on the GPU. Roots are sampled by triangle area from a per-mesh CDF
+(not by vertex density), and each strand gets deterministic variation from
+`seed` in length, width, direction and curl. A smooth value-noise lock field
+(`clump_scale`) pulls neighbouring strands into coherent tufts, while
+`flow` controls how much strands lie along the surface, `frizz` adds per-strand
+curl and stray-hair bends, `gravity` droops tips in world space and
+`wind_strength` sways them over time along `wind`. The vertex shader expands
+each descriptor into a tapered, camera-facing ribbon that arcs along the local
+surface curvature (so combed hair wraps around spheres, capsules and tori
+instead of shooting off flat); the fragment shader uses Kajiya-Kay-style
+tangent shading with root/tip tone shifts and per-strand variation. Strand
+roots start slightly proud of the skin and an optional albedo/undercoat mesh
+still renders beneath the strands. Mesh instances are supported through the
+per-instance transform/normal VBO.
+
+**Kernel selection.** Strand generation has 22 concrete compute kernels: the
+portable `GENERIC` kernel plus per-GPU AMD, integrated AMD, NVIDIA and PS5
+variants that trade workgroup shape and lock-field octave count (2–4 octaves
+of value noise) for throughput. Each kernel's compute program compiles lazily
+on first use, and its workgroup size is queried from the linked program.
+`ce_renderer_set_hair_kernel()` requests a kernel; `CE_HAIR_KERNEL_AUTO`
+classifies `GL_RENDERER`/`GL_VENDOR` via `ce_hair_detect_kernel()` (matching
+compact names such as `RX 6700 XT`, `680M`, `760M`, `RTX 3070`, `GTX 1080 Ti`,
+RDNA3/Navi or `PS5`/Cyan; unlisted GPUs use `GENERIC`). A specialized kernel
+that fails to compile logs once and falls back to `GENERIC`; an explicit
+request for a kernel that cannot compile also falls back to `GENERIC`. Hair is
+available on any OpenGL 4.3+ context; without that context `ce_renderer_create`
+logs a warning and hair materials draw only their base mesh. Use
+`ce_hair_kernel_name()`, `ce_renderer_hair_kernel()` and
+`ce_hair_detect_kernel()` to inspect selection. `GENERIC` caps a mesh at
+40,000 strands and specialized kernels at 120,000; `density * surface_area`
+is clamped to that cap, minimum one strand.
+
+**Stats.** `ce_render_stats.hair_draws` counts hair-bearing meshes rendered in
+the frame, `hair_strands` the strand instances generated and drawn,
+`hair_kernel` the kernel that actually ran (never `AUTO` when hair drew) and
+`hair_specialized` is `1` when a hardware-specific kernel ran (the generic
+fallback clears it). When the hair program is unavailable the counters stay at
+zero.
+
+**Limitations.** Strands are view-dependent ribbons generated per frame rather
+than simulated or persisted; there is no physics, collision, LOD, transparency
+sorting between strands, or hair shadow casting, and the feature is disabled in
+the ray-traced path. Mesh data is cached in 64 GPU slots; meshes beyond that
+reuse entries, so changing geometry requires replacing the mesh (updating
+vertex data in place is not detected). Prefab snapshots with any hair material
+use the `CEPREF03` layout, and Scene JSON stores the hair fields per material.
+
+`./cebs run hair` opens [`examples/hair_demo`](examples/hair_demo/main.c): a
+coral sphere, teal capsule and lavender torus covered in dense GPU-grown hair
+plus a small amber box on a checker-tiled ground plane, lit by a warm sun, cool
+ambient light and a point light. Drag to orbit, use the wheel to zoom, press
+`1`–`4` to cycle requested kernels (AUTO, GENERIC and two specialized kernels),
+`H` toggles the HUD and Escape quits. `--capture PATH` (TGA or `.png` by
+suffix), `--size WxH`, `--frames N`, `--time SECONDS`, `--hidden`, `--no-post`
+and `--msaa N` work as in the other demos:
+
+```sh
+./cebs hair-capture
+./build/cardboard_hair --capture hair.png --size 1280x720 --frames 3
+```
+
 ## Volumetric clouds
 
 `ce_cloud_settings_default()` returns a disabled cumulus deck with a centre of

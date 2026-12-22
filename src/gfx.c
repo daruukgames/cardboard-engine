@@ -305,6 +305,86 @@ void ce_shader_destroy(ce_shader *shader)
     free(shader);
 }
 
+static ce_shader *shader_load_impl(const char *vertex_path,
+                                   const char *fragment_path,
+                                   const char *debug_name,
+                                   const ce_shader_load_options *options)
+{
+    if (vertex_path == NULL || fragment_path == NULL) {
+        CE_ERROR("shader: vertex and fragment paths are required");
+        return NULL;
+    }
+    const ce_shader_load_options *opts = options;
+    ce_shader_load_options defaults;
+    if (opts == NULL) {
+        defaults = ce_shader_load_options_default();
+        opts = &defaults;
+    }
+    if (opts->language != CE_SHADER_LANGUAGE_AUTO &&
+        opts->language != CE_SHADER_LANGUAGE_GLSL) {
+        CE_ERROR("shader: runtime loading supports GLSL only; translate %s "
+                 "sources with tools/hlsl2glsl.py before loading",
+                 ce_shader_language_name(opts->language));
+        return NULL;
+    }
+
+    ce_shader_sources sources;
+    if (!ce_shader_sources_load(vertex_path, fragment_path, opts, &sources))
+        return NULL;
+    if (sources.language != CE_SHADER_LANGUAGE_GLSL) {
+        CE_ERROR("shader: runtime loading supports GLSL only; '%s' was detected "
+                 "as %s (translate with tools/hlsl2glsl.py)",
+                 vertex_path, ce_shader_language_name(sources.language));
+        ce_shader_sources_free(&sources);
+        return NULL;
+    }
+
+    char derived_name[64];
+    const char *name = debug_name;
+    if (name == NULL) {
+        ce__shader_default_name(vertex_path, fragment_path, derived_name,
+                                sizeof(derived_name));
+        name = derived_name;
+    }
+    ce_shader *shader = ce_shader_create(sources.vertex, sources.fragment, name);
+    ce_shader_sources_free(&sources);
+    return shader;
+}
+
+ce_shader *ce_shader_load(const char *vertex_path, const char *fragment_path,
+                          const char *debug_name)
+{
+    return shader_load_impl(vertex_path, fragment_path, debug_name, NULL);
+}
+
+ce_shader *ce_shader_load_ex(const char *vertex_path, const char *fragment_path,
+                             const char *debug_name,
+                             const ce_shader_load_options *options)
+{
+    return shader_load_impl(vertex_path, fragment_path, debug_name, options);
+}
+
+bool ce_shader_reload(ce_shader *shader, const char *vertex_path,
+                      const char *fragment_path,
+                      const ce_shader_load_options *options)
+{
+    if (shader == NULL) {
+        CE_ERROR("shader: cannot reload a null shader");
+        return false;
+    }
+    ce_shader *fresh = shader_load_impl(vertex_path, fragment_path, shader->name,
+                                        options);
+    if (fresh == NULL)
+        return false;
+    GLuint old_program = shader->program;
+    shader->program = fresh->program;
+    shader->uniform_count = 0;
+    free(fresh);
+    if (old_program != 0)
+        glDeleteProgram(old_program);
+    return true;
+}
+
 void ce_shader_begin(ce_shader *shader)
 {
     if (shader != NULL)
@@ -420,6 +500,12 @@ ce_mesh *ce_mesh_create(const ce_vertex *vertices, int vertex_count,
     ce_mesh *mesh = (ce_mesh *)calloc(1, sizeof(*mesh));
     if (mesh == NULL)
         return NULL;
+    {
+        static uint32_t next_mesh_serial = 1u;
+        mesh->serial = next_mesh_serial++;
+        if (mesh->serial == 0u)
+            mesh->serial = next_mesh_serial++;
+    }
 
     ce_v3 min = vertices[0].position;
     ce_v3 max = vertices[0].position;
@@ -472,6 +558,46 @@ ce_mesh *ce_mesh_create(const ce_vertex *vertices, int vertex_count,
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)index_count * sizeof(uint32_t)),
                  indices, GL_STATIC_DRAW);
 
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(ce_vertex),
+                          (const void *)offsetof(ce_vertex, position));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(ce_vertex),
+                          (const void *)offsetof(ce_vertex, normal));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(ce_vertex),
+                          (const void *)offsetof(ce_vertex, uv));
+    glBindVertexArray(0);
+    return mesh;
+}
+
+ce_mesh *ce__mesh_create_owned_gpu(GLuint vbo, GLuint ibo, int index_count, ce_aabb bounds)
+{
+    if (vbo == 0 || ibo == 0 || index_count <= 0)
+        return NULL;
+    ce_mesh *mesh = (ce_mesh *)calloc(1, sizeof(*mesh));
+    if (mesh == NULL)
+        return NULL;
+    {
+        static uint32_t next_mesh_serial = 1u;
+        mesh->serial = next_mesh_serial++;
+        if (mesh->serial == 0u)
+            mesh->serial = next_mesh_serial++;
+    }
+    ce_v3 center = ce_v3_scale(ce_v3_add(bounds.min, bounds.max), 0.5f);
+    ce_v3 half = ce_v3_scale(ce_v3_sub(bounds.max, bounds.min), 0.5f);
+    mesh->bounding_center = center;
+    mesh->bounding_min = bounds.min;
+    mesh->bounding_max = bounds.max;
+    mesh->bounding_radius = ce_v3_length(half);
+    mesh->index_count = (GLsizei)index_count;
+    mesh->vbo = vbo;
+    mesh->ibo = ibo;
+
+    glGenVertexArrays(1, &mesh->vao);
+    glBindVertexArray(mesh->vao);
+    glBindBuffer(GL_ARRAY_BUFFER, mesh->vbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh->ibo);
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(ce_vertex),
                           (const void *)offsetof(ce_vertex, position));

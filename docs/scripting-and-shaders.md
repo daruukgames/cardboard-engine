@@ -121,6 +121,60 @@ CLI:
 python3 tools/hlsl2glsl.py shader.hlsl --stage fragment --validate -o shader.frag
 ```
 
+### Loading shader files
+
+`ce_shader_load()` and `ce_shader_load_ex()` read a GLSL vertex/fragment pair
+from disk and compile it with `ce_shader_create()`:
+
+```c
+const char *include_dirs[] = {"shaders/include"};
+ce_shader_load_options options = ce_shader_load_options_default();
+options.include_dirs = include_dirs;
+options.include_dir_count = 1;
+options.language = CE_SHADER_LANGUAGE_GLSL; /* AUTO detects both stages */
+
+ce_shader *shader = ce_shader_load_ex("shaders/water.vert",
+                                      "shaders/water.frag", NULL, &options);
+/* ... draw ... */
+if (!ce_shader_reload(shader, "shaders/water.vert", "shaders/water.frag",
+                      &options))
+    CE_WARN("water shader did not recompile; keeping the old program");
+ce_shader_destroy(shader);
+```
+
+The preprocessor in `src/shaderloader.c` has no OpenGL dependency and can be
+used on its own to inspect or translate source pairs:
+
+```c
+ce_shader_sources sources;
+if (ce_shader_sources_load("shaders/water.vert", "shaders/water.frag",
+                           &options, &sources)) {
+    ce_shader_language language = sources.language;
+    printf("%s\n", sources.vertex);
+    ce_shader_sources_free(&sources);
+}
+```
+
+Behaviour:
+
+- quoted `#include "file"` is resolved relative to the including file first,
+  then each `include_dirs` entry in order; angle-bracket includes, missing
+  includes, include cycles and nesting deeper than 16 levels are errors;
+- `#include` text inside block comments is ignored, `#pragma once` is honored
+  per stage (a header shared by the vertex and fragment stages is expanded in
+  each), and UTF-8 BOMs are stripped with CRLF normalized to LF;
+- `CE_SHADER_LANGUAGE_AUTO` detects each stage from the expanded source and
+  rejects pairs whose stages detect as different languages; an explicit
+  language skips detection and is reported as-is;
+- `ce_shader_load_ex()` requires `CE_SHADER_LANGUAGE_GLSL` (explicitly or by
+  detection) and rejects HLSL/Cg with a message pointing at
+  `tools/hlsl2glsl.py`;
+- when `debug_name` is `NULL` it is derived from the file basenames without
+  extensions;
+- `ce_shader_reload()` compiles the new program before swapping it in. On
+  failure the old program and its uniform cache stay active; on success the
+  program is replaced and the uniform cache is cleared.
+
 ### Language identifiers
 
 `src/shaderlang.c` provides `ce_shader_language_name()`,

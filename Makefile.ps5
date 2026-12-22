@@ -46,7 +46,7 @@ LDLIBS += -lScePad -lSceUserService -lm
 .PHONY: all elf clean
 all: $(APP_OBJECT)
 
-$(BUILD)/obj/%.o: src/%.c include/cardboard.h src/internal.h src/shadow.h src/raytracer.h src/raytracer_kernels.h
+$(BUILD)/obj/%.o: src/%.c include/cardboard.h src/internal.h src/shadow.h src/raytracer.h src/raytracer_kernels.h src/hair_kernels.h src/voxel_kernels.h src/shader_prefabs_gen.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
