@@ -1,0 +1,37 @@
+#version 430 core
+/* Cyan Skillfish / PS5 (RDNA2, wave32): a 16x8 workgroup holds four waves,
+ * hiding LDS and texture latency while keeping contiguous 8-row stores. */
+#define RT_USE_LDS 1
+#define RT_STACK 32
+#define RT_LDS_LANES 128
+
+//@TYPES@
+
+layout(std430, binding = 0) readonly buffer RtNodeBuffer { RtNode rt_nodes[]; };
+layout(std430, binding = 1) readonly buffer RtTriBuffer { RtTri rt_tris[]; };
+layout(std430, binding = 2) readonly buffer RtMaterialBuffer { RtMaterial rt_mats[]; };
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D u_output;
+layout(rgba16f, binding = 1) uniform writeonly image2D u_gi;
+layout(rgba16f, binding = 2) uniform writeonly image2D u_aux0;
+layout(rgba16f, binding = 3) uniform writeonly image2D u_aux1;
+shared uint rt_stack[RT_STACK * RT_LDS_LANES];
+
+#define RT_FETCH_NODE(i) rt_nodes[(i)]
+#define RT_FETCH_TRI(i) rt_tris[(i)]
+#define RT_FETCH_MAT(i) rt_mats[(i)]
+
+//@COMMON@
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    pixel.y += u_y_offset;
+    if (pixel.x >= int(u_resolution.x) || pixel.y >= int(u_resolution.y))
+        return;
+    vec4 direct_out, gi_out, aux0, aux1;
+    rt_render_outputs(pixel, direct_out, gi_out, aux0, aux1);
+    imageStore(u_output, pixel, direct_out);
+    imageStore(u_gi, pixel, gi_out);
+    imageStore(u_aux0, pixel, aux0);
+    imageStore(u_aux1, pixel, aux1);
+}

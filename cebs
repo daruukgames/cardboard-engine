@@ -1,0 +1,103 @@
+#!/bin/sh
+# CEBS - Cardboard Engine Build System launcher.
+#
+# Compiles the build system itself on first use (or when its sources change)
+# with nothing but a JDK, then runs it. Build outputs live under tools/cebs/out/.
+set -u
+
+SCRIPT="$0"
+case "$SCRIPT" in
+    */*) ;;
+    *) SCRIPT="$(command -v "$SCRIPT" 2>/dev/null || printf '%s' "$SCRIPT")" ;;
+esac
+ROOT="$(CDPATH= cd -P "$(dirname "$SCRIPT")" && pwd)" || exit 1
+
+SRC="$ROOT/tools/cebs/src/main/java"
+OUT="$ROOT/tools/cebs/out"
+CLASSES="$OUT/classes"
+STAMP="$OUT/.build-stamp"
+LOCK="$OUT/.bootstrap.lock"
+JAVAC="${JAVAC:-javac}"
+JAVA="${JAVA:-java}"
+
+mkdir -p "$OUT" || exit 1
+
+needs_build() {
+    [ -d "$CLASSES" ] || return 0
+    [ -f "$STAMP" ] || return 0
+    [ -f "$CLASSES/dev/cardboard/cebs/Main.class" ] || return 0
+    [ -n "$(find "$SRC" -name '*.java' -newer "$STAMP" -print -quit 2>/dev/null)" ]
+}
+
+compile() {
+    tmp="$OUT/classes.tmp.$$"
+    old="$OUT/classes.old.$$"
+    stamp_tmp="$OUT/.build-stamp.$$"
+    rm -rf "$tmp" "$old"
+    mkdir -p "$tmp" || return 1
+
+    # About forty small files compile in one javac call; -print0 keeps spaces intact.
+    find "$SRC" -name '*.java' -print0 | sort -z | \
+        xargs -0 "$JAVAC" --release 17 -encoding UTF-8 -nowarn -d "$tmp"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        rm -rf "$tmp"
+        echo "cebs: could not compile the build system (javac exit $rc)" >&2
+        return 1
+    fi
+
+    if [ -d "$CLASSES" ]; then
+        mv "$CLASSES" "$old" || { rm -rf "$tmp"; return 1; }
+    fi
+    if ! mv "$tmp" "$CLASSES"; then
+        [ -d "$old" ] && mv "$old" "$CLASSES"
+        rm -rf "$tmp"
+        return 1
+    fi
+    rm -rf "$old"
+    : > "$stamp_tmp" && mv "$stamp_tmp" "$STAMP"
+    return 0
+}
+
+if needs_build; then
+    got_lock=0
+    waited=0
+    while [ "$got_lock" -eq 0 ]; do
+        if mkdir "$LOCK" 2>/dev/null; then
+            got_lock=1
+            break
+        fi
+        # Another cebs is compiling right now; wait for it, then re-check.
+        if ! needs_build; then
+            break
+        fi
+        sleep 0.1 2>/dev/null || sleep 1
+        waited=$((waited + 1))
+        if [ "$waited" -gt 300 ]; then
+            # Stale lock from a killed bootstrap; take it over and retry.
+            rm -rf "$LOCK"
+            waited=0
+        fi
+    done
+    if [ "$got_lock" -eq 1 ]; then
+        if needs_build; then
+            trap 'rm -rf "$LOCK"' EXIT INT TERM
+            if ! compile; then
+                rm -rf "$LOCK"
+                trap - EXIT INT TERM
+                exit 1
+            fi
+            rm -rf "$LOCK"
+            trap - EXIT INT TERM
+        else
+            rm -rf "$LOCK"
+        fi
+    fi
+fi
+
+if [ ! -f "$CLASSES/dev/cardboard/cebs/Main.class" ]; then
+    echo "cebs: bootstrap incomplete; remove tools/cebs/out and try again." >&2
+    exit 1
+fi
+
+exec "$JAVA" ${CEBS_JAVA_OPTS:-} -Dcebs.launcher.root="$ROOT" -cp "$CLASSES" dev.cardboard.cebs.Main "$@"

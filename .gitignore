@@ -1,0 +1,11 @@
+build/
+build-*/
+*.o
+*.a
+*.elf
+compile_commands.json
+.cebs/
+tools/cebs/out/
+__pycache__/
+*.pyc
+ps5-opengl/

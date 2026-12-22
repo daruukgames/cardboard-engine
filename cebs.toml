@@ -1,0 +1,260 @@
+# CEBS - Cardboard Engine Build System
+# This file describes the native engine build. Run `./cebs` for the TUI,
+# `./cebs help` for the command line, or `./cebs list` to inspect targets.
+
+[project]
+name = "Cardboard Engine"
+version = "1.0.0-rc5"
+description = "A from-scratch OpenGL game engine in C11 for Linux and PS5 homebrew."
+default_targets = ["demo"]
+
+[build]
+build_dir = "build"
+state_dir = ".cebs/state"
+jobs = 0 # 0 = one worker per available processor
+max_log_lines = 5000
+
+# Toolchain capability probes. Each value is a shell command run once from the
+# project root; its trimmed stdout becomes the variable of the same name.
+[probes]
+glfw_cflags = "pkg-config --cflags glfw3 2>/dev/null || true"
+glfw_libs = "pkg-config --libs glfw3 2>/dev/null || printf '%s' '-lglfw'"
+openal_cflags = "libs=\"$(pkg-config --libs openal 2>/dev/null)\"; if [ -n \"$libs\" ]; then printf '%s -DCE_AUDIO_BACKEND_OPENAL -pthread' \"$(pkg-config --cflags openal 2>/dev/null)\"; fi"
+openal_libs = "pkg-config --libs openal 2>/dev/null || true"
+pyscript_libs = "libs=\"$(pkg-config --libs python3 2>/dev/null)\"; [ -n \"$libs\" ] || libs=\"$(python3-config --embed --ldflags 2>/dev/null)\"; printf '%s' \"$libs\""
+pyscript_cflags = "libs=\"$(pkg-config --libs python3 2>/dev/null)\"; [ -n \"$libs\" ] || libs=\"$(python3-config --embed --ldflags 2>/dev/null)\"; if [ -n \"$libs\" ]; then printf '%s -DCE_ENABLE_PYSCRIPT' \"$(pkg-config --cflags python3 2>/dev/null)\"; fi"
+
+[vars]
+# Shared link line for native programs and tests. Empty probes expand to
+# nothing, so optional backends simply drop out of the link.
+ce_link_libs = "{glfw_libs} -lGL -lm {openal_libs} -pthread {pyscript_libs}"
+
+[toolchain]
+cc = "cc"
+cxx = "c++"
+ar = "ar"
+opt = "-O2"
+debug = "-g"
+cflags = "-std=c11 -Wall -Wextra -Wshadow -Wno-unused-parameter -Wno-missing-field-initializers -Iinclude -D_POSIX_C_SOURCE=200809L -pthread {opt} {debug} {glfw_cflags} {openal_cflags} {pyscript_cflags}"
+cxxflags = "-std=c++17 -Wall -Wextra -Wshadow -Wno-unused-parameter -Wno-missing-field-initializers -Iinclude -pthread {opt} {debug} {glfw_cflags}"
+
+# ---------------------------------------------------------------------------
+# Engine
+# ---------------------------------------------------------------------------
+
+[target.cardboard]
+kind = "static"
+group = "Engine"
+description = "Core engine static library (all portable desktop C sources)."
+sources = ["src/*.c"]
+exclude = ["src/platform_ps5.c"]
+
+# Objects that consume generated headers wait for the generator before they
+# compile; their signatures also include the generator's signature.
+[target.cardboard.object_deps]
+shader_prefabs = ["shader-prefabs"]
+raytracer = ["raytracer-kernels"]
+
+[target.shader-prefabs]
+kind = "generate"
+group = "Engine"
+description = "Translate the HLSL shader prefab library into GLSL headers."
+inputs = ["shaders/prefabs/*.hlsl", "tools/build_shader_prefabs.py", "tools/hlsl2glsl.py"]
+outputs = ["src/shader_prefabs_gen.h"]
+command = "python3 tools/build_shader_prefabs.py"
+
+[target.raytracer-kernels]
+kind = "generate"
+group = "Engine"
+description = "Embed the ray-tracing GLSL kernels into a C header."
+inputs = ["src/kernels/*.glsl", "src/kernels/*.comp", "src/kernels/*.vert", "src/kernels/*.frag", "tools/embed_raytracer_kernels.py"]
+outputs = ["src/raytracer_kernels.h"]
+command = "python3 tools/embed_raytracer_kernels.py"
+
+# ---------------------------------------------------------------------------
+# Demos and tools
+# ---------------------------------------------------------------------------
+
+[target.demo]
+kind = "exe"
+group = "Demos"
+description = "Cardboard-box diorama demo with shadows, clouds, GI and post FX."
+output = "cardboard_demo"
+sources = ["examples/cardboard_demo/main.c"]
+deps = ["cardboard"]
+libs = ["{ce_link_libs}"]
+
+[target.clouds]
+kind = "exe"
+group = "Demos"
+description = "On-screen volumetric cloud viewer."
+output = "cardboard_clouds"
+sources = ["examples/cloud_view/main.c"]
+deps = ["cardboard"]
+libs = ["{ce_link_libs}"]
+
+[target.water]
+kind = "exe"
+group = "Demos"
+description = "Water shader showpiece with refraction, foam and reflections."
+output = "cardboard_water"
+sources = ["examples/water_demo/main.c"]
+deps = ["cardboard"]
+libs = ["{ce_link_libs}"]
+
+[target.sdf-terrain]
+kind = "exe"
+group = "Demos"
+description = "Procedural SDF terrain and lake diorama."
+output = "cardboard_sdf_terrain"
+sources = ["examples/sdf_terrain_demo/main.c"]
+deps = ["cardboard"]
+libs = ["{ce_link_libs}"]
+
+[target.raytrace]
+kind = "exe"
+group = "Demos"
+description = "In-house ray tracer demo with RTGI."
+output = "cardboard_raytrace"
+sources = ["examples/raytrace_demo/main.c"]
+deps = ["cardboard"]
+libs = ["{ce_link_libs}"]
+
+[target.arcade]
+kind = "exe"
+group = "Demos"
+description = "Cardboard Arcade UI, audio and save showcase."
+output = "cardboard_arcade"
+sources = ["examples/arcade_demo/main.c"]
+deps = ["cardboard"]
+libs = ["{ce_link_libs}"]
+
+[target.editor]
+kind = "exe"
+group = "Tools"
+description = "Cardboard Workshop, the standalone ImGui scene editor."
+output = "cardboard_editor"
+linker = "cxx"
+sources = [
+  "examples/editor/main.cpp",
+  "third_party/imgui/imgui.cpp",
+  "third_party/imgui/imgui_draw.cpp",
+  "third_party/imgui/imgui_tables.cpp",
+  "third_party/imgui/imgui_widgets.cpp",
+  "third_party/imgui/backends/imgui_impl_glfw.cpp",
+  "third_party/imgui/backends/imgui_impl_opengl3.cpp",
+]
+includes = ["include", "third_party/imgui", "third_party/imgui/backends"]
+deps = ["cardboard"]
+libs = ["{ce_link_libs} -ldl"]
+
+[target.image-diff]
+kind = "exe"
+group = "Tools"
+description = "Compare two captured frames against parity bounds."
+output = "cardboard_image_diff"
+sources = ["tools/image_diff.c"]
+deps = ["cardboard"]
+libs = ["{ce_link_libs}"]
+
+# ---------------------------------------------------------------------------
+# Checks
+# ---------------------------------------------------------------------------
+
+[target.script-fixture]
+kind = "generate"
+group = "Checks"
+description = "Seal the Pypperoni test script into a .pyce blob."
+inputs = ["tests/fixtures/pypperoni_demo.py", "tools/pypperoni.py"]
+outputs = ["{build}/script_fixture.pyce"]
+command = "mkdir -p {build} && python3 tools/pypperoni.py tests/fixtures/pypperoni_demo.py -o {build}/script_fixture.pyce"
+
+[target.tests]
+kind = "exe"
+group = "Checks"
+description = "Host unit tests for the platform-independent core."
+output = "cardboard_tests"
+sources = ["tests/ce_tests.c"]
+deps = ["cardboard", "script-fixture"]
+libs = ["{ce_link_libs}"]
+
+[target.render-tests]
+kind = "exe"
+group = "Checks"
+description = "Renderer, shadow, pipeline and platform tests."
+output = "cardboard_render_tests"
+sources = ["tests/render_tests.c"]
+deps = ["cardboard"]
+libs = ["{ce_link_libs}"]
+
+# ---------------------------------------------------------------------------
+# Actions - these build their dependencies and then run commands.
+# Actions that open a window or read the keyboard are best run from a normal
+# terminal (`./cebs run run`); the TUI shows their captured output.
+# ---------------------------------------------------------------------------
+
+[action.run-demo]
+group = "Actions"
+description = "Build and launch the cardboard-box diorama demo (the default action)."
+deps = ["demo"]
+commands = ["{build}/cardboard_demo"]
+
+[action.run-clouds]
+group = "Actions"
+description = "Build and open the cloud viewer. `cebs run clouds` is an alias."
+deps = ["clouds"]
+commands = ["{build}/cardboard_clouds"]
+
+[action.run-water]
+group = "Actions"
+description = "Build and open the water shader demo. `cebs run water` is an alias."
+deps = ["water"]
+commands = ["{build}/cardboard_water"]
+
+[action.run-sdf-terrain]
+group = "Actions"
+description = "Build and open the SDF terrain demo. `cebs run sdf-terrain` is an alias."
+deps = ["sdf-terrain"]
+commands = ["{build}/cardboard_sdf_terrain"]
+
+[action.run-raytrace]
+group = "Actions"
+description = "Build and open the ray-tracing demo. `cebs run raytrace` is an alias."
+deps = ["raytrace"]
+commands = ["{build}/cardboard_raytrace"]
+
+[action.run-arcade]
+group = "Actions"
+description = "Build and play Cardboard Arcade. `cebs run arcade` is an alias."
+deps = ["arcade"]
+commands = ["{build}/cardboard_arcade"]
+
+[action.run-editor]
+group = "Actions"
+description = "Build and open Cardboard Workshop. `cebs run editor` is an alias."
+deps = ["editor"]
+commands = ["{build}/cardboard_editor"]
+
+[action.test]
+group = "Actions"
+description = "Build and run the host unit tests and render tests."
+deps = ["tests", "render-tests"]
+commands = ["{build}/cardboard_tests", "{build}/cardboard_render_tests"]
+
+[action.capture]
+group = "Actions"
+description = "Render the deterministic demo frame to build/cardboard_capture.tga."
+deps = ["demo"]
+commands = ["{build}/cardboard_demo --capture {build}/cardboard_capture.tga --size 1600x900 --frames 3"]
+
+[action.arcade-capture]
+group = "Actions"
+description = "Render the arcade showcase frame to build/arcade_capture.png."
+deps = ["arcade"]
+commands = ["{build}/cardboard_arcade --capture {build}/arcade_capture.png --size 1600x900 --frames 3"]
+
+[action.editor-capture]
+group = "Actions"
+description = "Render the editor window to build/editor_capture.png."
+deps = ["editor"]
+commands = ["{build}/cardboard_editor --capture {build}/editor_capture.png --size 1600x900 --frames 3"]

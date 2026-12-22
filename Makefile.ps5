@@ -1,0 +1,71 @@
+# Cardboard Engine - PlayStation 5 cross-build.
+# Copyright (C) 2026 Cardboard Engine contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Invoked by "make ps5" with PS5_OPENGL_PREFIX pointing at a built
+# ps5-opengl SDK (the directory that contains include/, lib/ and
+# share/ps5-opengl/ps5-opengl.mk).
+#
+# The default target produces a relocatable object containing the engine and
+# the demo. The ps5-native-app-boilerplate links that object into eboot.bin
+# together with its CRT, app heap, runtime shims and linker wraps. A standalone
+# ELF is available as the "elf" target for link inspection only; it is not a
+# deployable folder app. See docs/ps5.md.
+
+SHELL := /bin/sh
+
+PS5_PAYLOAD_SDK ?= /opt/ps5-payload-sdk
+PS5_OPENGL_PREFIX ?=
+
+ifeq ($(strip $(PS5_OPENGL_PREFIX)),)
+$(error Set PS5_OPENGL_PREFIX to a built ps5-opengl SDK)
+endif
+ifeq ($(wildcard $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk),)
+$(error PS5 payload SDK not found at $(PS5_PAYLOAD_SDK))
+endif
+ifeq ($(wildcard $(PS5_OPENGL_PREFIX)/share/ps5-opengl/ps5-opengl.mk),)
+$(error $(PS5_OPENGL_PREFIX) does not look like an installed ps5-opengl SDK)
+endif
+
+include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
+include $(PS5_OPENGL_PREFIX)/share/ps5-opengl/ps5-opengl.mk
+
+BUILD ?= build/ps5
+SOURCES := $(filter-out src/platform_glfw.c,$(wildcard src/*.c))
+OBJECTS := $(patsubst src/%.c,$(BUILD)/obj/%.o,$(SOURCES))
+DEMO_OBJECT := $(BUILD)/obj/demo.o
+APP_OBJECT := $(BUILD)/cardboard_demo.o
+ELF := $(BUILD)/cardboard_demo.elf
+
+CFLAGS += -std=c11 -O2 -g -Wall -Wextra -Wshadow -Wno-unused-parameter \
+	-Wno-missing-field-initializers -fPIC -ffunction-sections -fdata-sections \
+	-D_POSIX_C_SOURCE=200809L -Iinclude -DCE_PLATFORM_PS5 \
+	$(PS5_OPENGL_PUBLIC_CFLAGS)
+LDLIBS += -lScePad -lSceUserService -lm
+
+.PHONY: all elf clean
+all: $(APP_OBJECT)
+
+$(BUILD)/obj/%.o: src/%.c include/cardboard.h src/internal.h src/shadow.h src/raytracer.h src/raytracer_kernels.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(DEMO_OBJECT): examples/cardboard_demo/main.c include/cardboard.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(APP_OBJECT): $(OBJECTS) $(DEMO_OBJECT)
+	@mkdir -p $(dir $@)
+	$(CXX) -r -o $@ $(OBJECTS) $(DEMO_OBJECT)
+	@printf 'built %s (relocatable app object; package with the native app boilerplate)\n' "$@"
+
+elf: $(ELF)
+
+$(ELF): $(OBJECTS) $(DEMO_OBJECT)
+	@mkdir -p $(dir $@)
+	$(CXX) -o $@ $(OBJECTS) $(DEMO_OBJECT) $(PS5_OPENGL_LDLIBS) $(LDLIBS) \
+		$(PS5_OPENGL_LDFLAGS)
+	@printf 'built %s (inspection only, not a folder app)\n' "$@"
+
+clean:
+	rm -rf $(BUILD)
